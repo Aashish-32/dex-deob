@@ -162,9 +162,9 @@ class AstSlicer:
         ids: list[Identifier] = []
         seen: set[str] = set()
 
-        def add(kind: IdentifierKind, name: str, qualifier: str) -> None:
+        def add(kind: IdentifierKind, name: str, qualifier: str, private: bool = False) -> None:
             if is_obfuscated_name(name, kind.value):
-                ident = Identifier(kind=kind, name=name, qualifier=qualifier)
+                ident = Identifier(kind=kind, name=name, qualifier=qualifier, private=private)
                 if ident.key not in seen:
                     seen.add(ident.key)
                     ids.append(ident)
@@ -172,11 +172,14 @@ class AstSlicer:
         if is_obfuscated_name(info.simple):
             add(IdentifierKind.CLASS, info.simple, info.fqn)
 
-        for ret, name, params in _METHOD_SIG_RE.findall(info.source):
-            add(IdentifierKind.METHOD, name, info.fqn)
+        for m in _METHOD_SIG_RE.finditer(info.source):
+            name = m.group(2)
+            head = m.group(0).split("(", 1)[0]           # modifiers + return type + name
+            add(IdentifierKind.METHOD, name, info.fqn, private="private" in head.split())
 
-        for ftype, fname in _FIELD_DECL_RE.findall(info.source):
-            add(IdentifierKind.FIELD, fname, info.fqn)
+        for m in _FIELD_DECL_RE.finditer(info.source):
+            fname = m.group(2)
+            add(IdentifierKind.FIELD, fname, info.fqn, private="private" in m.group(0).split())
 
         return ids
 

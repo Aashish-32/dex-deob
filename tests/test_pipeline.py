@@ -93,6 +93,59 @@ def test_renamer_renames_public_class_file(tmp_path):
     assert "public class ApiClient" in out.read_text(encoding="utf-8")
 
 
+def test_private_members_are_scoped_per_class(tmp_path):
+    # Two unrelated classes each have a private field named `d`; they must NOT
+    # collapse to the same new name.
+    pkg = tmp_path / "src" / "com" / "example"
+    pkg.mkdir(parents=True)
+    (pkg / "a.java").write_text("package com.example;\npublic class a { private int d; }", encoding="utf-8")
+    (pkg / "b.java").write_text("package com.example;\npublic class b { private int d; }", encoding="utf-8")
+
+    renames = [
+        Rename(Identifier(IdentifierKind.FIELD, "d", "com.example.a", private=True), "userId", 0.9),
+        Rename(Identifier(IdentifierKind.FIELD, "d", "com.example.b", private=True), "sessionCount", 0.9),
+    ]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(tmp_path / "src", dst, renames)
+
+    a_src = (dst / "com" / "example" / "a.java").read_text(encoding="utf-8")
+    b_src = (dst / "com" / "example" / "b.java").read_text(encoding="utf-8")
+    assert "private int userId;" in a_src
+    assert "sessionCount" not in a_src          # class b's rename did not leak into a
+    assert "private int sessionCount;" in b_src
+    assert "userId" not in b_src
+
+
+def test_member_sharing_class_name_does_not_corrupt_class(tmp_path):
+    # A private field named like its own class must never hijack the class token.
+    pkg = tmp_path / "src" / "com" / "example"
+    pkg.mkdir(parents=True)
+    (pkg / "a.java").write_text("package com.example;\npublic class a { private int a; }", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.FIELD, "a", "com.example.a", private=True), "userId", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(tmp_path / "src", dst, renames)
+    out = (dst / "com" / "example" / "a.java").read_text(encoding="utf-8")
+    assert "public class a" in out          # class token intact, not corrupted to userId
+    assert "userId" not in out              # member left for the AST pass, not mis-renamed
+
+
+def test_public_members_stay_global(tmp_path):
+    # A public method renamed in its defining class must also update at its call
+    # site in another class, or that class won't compile.
+    pkg = tmp_path / "src" / "com" / "example"
+    pkg.mkdir(parents=True)
+    (pkg / "a.java").write_text("package com.example;\npublic class a { public void b() {} }", encoding="utf-8")
+    (pkg / "c.java").write_text(
+        "package com.example;\npublic class c { void run(a x) { x.b(); } }", encoding="utf-8"
+    )
+    renames = [Rename(Identifier(IdentifierKind.METHOD, "b", "com.example.a", private=False), "fetch", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(tmp_path / "src", dst, renames)
+
+    assert "void fetch()" in (dst / "com" / "example" / "a.java").read_text(encoding="utf-8")
+    assert "x.fetch();" in (dst / "com" / "example" / "c.java").read_text(encoding="utf-8")
+
+
 def test_mapping_parse():
     m = parse_mapping(SAMPLES.parent / "mapping.txt")
     assert m.original_class("com.example.a") == "com.example.NetworkManager"

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from ..types import Rename
+from ..types import IdentifierKind, Rename
 
 try:
     import javalang  # type: ignore
@@ -29,17 +29,40 @@ class Renamer:
     def __init__(self, confidence_threshold: float = 0.5) -> None:
         self.confidence_threshold = confidence_threshold
 
-    def _build_map(self, renames: list[Rename]) -> dict[str, str]:
-        """Collapse renames to a single old->new map, keeping the highest
-        confidence proposal when the same old name appears more than once."""
-        best: dict[str, tuple[str, float]] = {}
+    def _scoped_maps(self, renames: list[Rename]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Partition renames into a global map and per-class maps.
+
+        * **Class** renames and **non-private member** renames go in the global
+          map: class names are referenced project-wide, and a public/protected
+          member may be called from other classes, so its name must change
+          everywhere at once or those call sites stop compiling.
+        * **Private member** renames are keyed by their owning class, because a
+          private field/method can only be referenced inside its own class. This
+          is what prevents two unrelated private ``a`` fields in different classes
+          from colliding on a single global name.
+
+        Within each bucket the highest-confidence proposal wins on a name clash.
+        """
+        global_best: dict[str, tuple[str, float]] = {}
+        per_class_best: dict[str, dict[str, tuple[str, float]]] = {}
+
+        def consider(table: dict[str, tuple[str, float]], old: str, new: str, conf: float) -> None:
+            if old not in table or conf > table[old][1]:
+                table[old] = (new, conf)
+
         for r in renames:
             if r.confidence < self.confidence_threshold:
                 continue
-            old = r.identifier.name
-            if old not in best or r.confidence > best[old][1]:
-                best[old] = (r.new_name, r.confidence)
-        return {old: new for old, (new, _) in best.items()}
+            ident = r.identifier
+            is_private_member = ident.private and ident.kind in (IdentifierKind.METHOD, IdentifierKind.FIELD)
+            if is_private_member and ident.qualifier:
+                consider(per_class_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
+            else:
+                consider(global_best, ident.name, r.new_name, r.confidence)
+
+        global_map = {old: new for old, (new, _) in global_best.items()}
+        per_class = {fqn: {old: new for old, (new, _) in d.items()} for fqn, d in per_class_best.items()}
+        return global_map, per_class
 
     # ----- single source --------------------------------------------------
     def rewrite_source(self, source: str, mapping: dict[str, str]) -> str:
@@ -99,17 +122,34 @@ class Renamer:
         """Copy ``src_dir`` to ``dst_dir`` with renames applied. Returns the
         number of files written."""
         src_dir, dst_dir = Path(src_dir), Path(dst_dir)
-        mapping = self._build_map(renames)
+        global_map, per_class = self._scoped_maps(renames)
         count = 0
         for java in src_dir.rglob("*.java"):
             rel = java.relative_to(src_dir)
             source = java.read_text(encoding="utf-8", errors="replace")
-            new_source = self.rewrite_source(source, mapping)
+
+            # A file's effective map = global renames, plus the private-member
+            # renames of the class this file defines (which win on any clash).
+            file_map = dict(global_map)
+            fqn = _file_fqn(source)
+            if fqn and fqn in per_class:
+                class_simple = fqn.rsplit(".", 1)[-1]
+                for old, new in per_class[fqn].items():
+                    # A flat name map cannot tell a member token from a same-named
+                    # type token, so never let a private member named like its own
+                    # class hijack the class token. Such members need the AST-based
+                    # pass (docs/STATUS.md); skipping leaves them un-renamed, never
+                    # corrupted.
+                    if old == class_simple:
+                        continue
+                    file_map[old] = new
+
+            new_source = self.rewrite_source(source, file_map)
 
             # Java requires a public top-level class to live in a file of the
             # same name, so if we renamed it, rename the file too — otherwise
             # the output cannot compile and the re-compilability metric is wrong.
-            rel = _retarget_filename(rel, source, mapping)
+            rel = _retarget_filename(rel, source, file_map)
 
             target = dst_dir / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -127,6 +167,21 @@ def _ident_len_at(text: str, col: int) -> int:
 _PUBLIC_TYPE_RE = re.compile(
     r"\bpublic\s+(?:final\s+|abstract\s+|strictfp\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)"
 )
+_PKG_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
+_FIRST_TYPE_RE = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)")
+
+
+def _file_fqn(source: str) -> str:
+    """Fully-qualified name of the primary (first) type declared in ``source``.
+
+    Matches the qualifier the slicer assigns to a class's members, so per-class
+    private-member maps line up with the file that defines them.
+    """
+    cls = _FIRST_TYPE_RE.search(source)
+    if not cls:
+        return ""
+    pkg = _PKG_RE.search(source)
+    return f"{pkg.group(1)}.{cls.group(1)}" if pkg else cls.group(1)
 
 
 def _retarget_filename(rel: Path, source: str, mapping: dict[str, str]) -> Path:
