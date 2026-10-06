@@ -79,6 +79,39 @@ re-assembler guarantees it regardless of how many names the model proposes.
 thinking disabled**, for this structured-extraction task. `qwen3:14b --no-think` is the
 current best local configuration; `llama3:8b` is the best speed/quality trade-off.
 
+## Experiment 3 — B0–B3 ablation (llama3:8b)
+
+The proposal's core evaluation: does AST slicing (B2) and SDK-anchor injection (B3)
+improve recovery over a naive prompt (B1)? Run with `tools/run_ablation.py`.
+
+| Setup | Context | Renames | Scored (n) | Semantic sim | Recompilability |
+|---|---|---|---|---|---|
+| B0 | Raw JADX (no renaming) | 0 | 0 | 0.00 | 1.0 (3/3) |
+| B1 | Naive LLM (class only) | 8 | 6 | 0.436 | 1.0 (3/3) |
+| B2 | + AST slicing | 8 | 6 | 0.436 | 1.0 (3/3) |
+| B3 | + SDK anchors (full) | 8 | 6 | 0.423 | 1.0 (3/3) |
+
+**Honest finding — no measurable benefit from slicing/anchors on this sample, and we
+understand why.** B1≈B2≈B3 (B3 marginally lower) because:
+
+1. **Classes are tiny and self-contained.** The whole class fits in the B1 prompt, and
+   its SDK anchors (`HttpURLConnection`, `Mac`, `MessageDigest`) already appear in that
+   class body — so B3's explicit anchor list is redundant here, and its extra tokens
+   slightly perturbed the output.
+2. **No app-level call graph.** The leaf classes have no app-class callers/callees, so
+   AST slicing (B2) adds nothing over B1.
+3. **Context surfaces signatures, not call sites.** The engine injects caller/callee
+   *signatures*, not the anchor-bearing *call-site code* (e.g. that `UserSession`'s
+   token is passed to `setRequestProperty("Authorization", ...)`), so an anchor-poor
+   class gets no cross-class signal regardless of B2/B3.
+
+**What this means for the evaluation.** The thesis — that AST-guided context injection
+helps — cannot be tested on tiny self-contained classes; it needs (a) classes large
+enough that a whole-file prompt is impractical, and (b) anchor-poor classes whose
+signal lives in their callers. Both are planned (bigger/real dataset; a context-engine
+change to include anchor-bearing call-site snippets). Reported here as-is rather than
+over-claiming on an unrepresentative sample.
+
 ## Qualitative examples (llama3:8b, AST pipeline)
 
 | Obfuscated | Predicted | Ground truth | Note |
