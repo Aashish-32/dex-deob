@@ -1,0 +1,4 @@
+com.example.NetworkManager -> com.example.a:
+    java.lang.String authToken -> c
+    java.net.URL endpoint -> d
+    java.lang.String sendAuthRequest(java.lang.String) -> b

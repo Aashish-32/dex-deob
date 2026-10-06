@@ -1,0 +1,113 @@
+"""LLM backends for Phase 2.
+
+Model-agnostic by design (slide 6): the same prompt runs against a local
+open-weight model through Ollama, a hosted API, or an offline ``echo`` stub used
+for tests and for exercising the pipeline with no model installed.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Protocol
+
+from ..config import LLMOptions
+from ..types import ClassResult, ContextSlice, Rename
+from .prompt import SYSTEM_PROMPT, build_prompt
+from .schema import IDENTIFIER_MAP_SCHEMA, parse_rename_response
+
+
+class LLMClient(Protocol):
+    def complete(self, system: str, user: str) -> str: ...
+    def embed(self, text: str) -> list[float]: ...
+
+
+# --------------------------------------------------------------------------
+class OllamaClient:
+    """Local inference via the Ollama HTTP API."""
+
+    def __init__(self, opts: LLMOptions) -> None:
+        self.opts = opts
+
+    def complete(self, system: str, user: str) -> str:
+        import requests
+
+        resp = requests.post(
+            f"{self.opts.host}/api/chat",
+            json={
+                "model": self.opts.model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "format": IDENTIFIER_MAP_SCHEMA,  # constrained decoding
+                "stream": False,
+                "options": {"temperature": self.opts.temperature},
+            },
+            timeout=self.opts.timeout_s,
+        )
+        resp.raise_for_status()
+        return resp.json()["message"]["content"]
+
+    def embed(self, text: str) -> list[float]:
+        import requests
+
+        resp = requests.post(
+            f"{self.opts.host}/api/embeddings",
+            json={"model": self.opts.embed_model, "prompt": text},
+            timeout=self.opts.timeout_s,
+        )
+        resp.raise_for_status()
+        return resp.json()["embedding"]
+
+
+# --------------------------------------------------------------------------
+class EchoClient:
+    """Offline stub: proposes ``kind + index`` names so the pipeline runs end to
+    end with no model. Deterministic, useful for tests and smoke runs."""
+
+    def __init__(self, opts: LLMOptions) -> None:
+        self.opts = opts
+
+    def complete(self, system: str, user: str) -> str:
+        # Parse the "Identifiers to recover" block back out of the prompt and
+        # emit a trivial but schema-valid renaming.
+        renames = []
+        counter: dict[str, int] = {}
+        for line in user.splitlines():
+            line = line.strip()
+            if line.startswith("- ") and ":" in line:
+                kind, _, name = line[2:].partition(":")
+                kind, name = kind.strip(), name.strip()
+                counter[kind] = counter.get(kind, 0) + 1
+                renames.append({"old": name, "new": f"{kind}{counter[kind]}", "confidence": 0.5})
+        return json.dumps({"renames": renames})
+
+    def embed(self, text: str) -> list[float]:
+        # Cheap bag-of-chars vector; good enough for offline metric wiring.
+        vec = [0.0] * 32
+        for ch in text:
+            vec[ord(ch) % 32] += 1.0
+        return vec
+
+
+def build_client(opts: LLMOptions) -> LLMClient:
+    backend = opts.backend.lower()
+    if backend == "ollama":
+        return OllamaClient(opts)
+    if backend == "echo":
+        return EchoClient(opts)
+    if backend == "openai":
+        raise NotImplementedError("OpenAI backend not wired yet; use 'ollama' or 'echo'.")
+    raise ValueError(f"Unknown LLM backend: {opts.backend!r}")
+
+
+def recover_class(client: LLMClient, slice_: ContextSlice) -> ClassResult:
+    """Run Phase 2 for a single class slice."""
+    if not slice_.identifiers:
+        return ClassResult(target_class=slice_.target_class, renames=[])
+    try:
+        raw = client.complete(SYSTEM_PROMPT, build_prompt(slice_))
+        renames = parse_rename_response(raw, slice_.identifiers)
+        return ClassResult(target_class=slice_.target_class, renames=renames)
+    except Exception as exc:  # noqa: BLE001 - surface per-class failures, keep going
+        return ClassResult(target_class=slice_.target_class, renames=[], error=str(exc))

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dex-deob"
+version = "0.1.0"
+description = "Two-phase LLM de-obfuscation of Android DEX bytecode (Skeleton -> Skin)"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Aashish Pant" }]
+dependencies = [
+    "javalang>=0.13.0",
+    "requests>=2.31",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+dex-deob = "dex_deob.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dex_deob*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
