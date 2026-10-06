@@ -57,6 +57,7 @@ class ContextSlice:
     source: str                               # the target class's own Java source
     caller_signatures: list[str] = field(default_factory=list)
     callee_signatures: list[str] = field(default_factory=list)
+    caller_call_sites: list[str] = field(default_factory=list)  # lines where callers USE this class
     sdk_anchors: list[str] = field(default_factory=list)   # non-renamable framework refs
     identifiers: list[Identifier] = field(default_factory=list)  # what we ask to rename
 

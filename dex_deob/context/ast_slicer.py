@@ -101,10 +101,15 @@ class AstSlicer:
         return sigs
 
     def _referenced_types(self, source: str) -> set[str]:
-        # Simple names that start with an uppercase letter and appear as a type
-        # or constructor — used to approximate the call graph between app classes.
-        refs = set(re.findall(r"\bnew\s+([A-Z][\w$]*)", source))
-        refs |= set(re.findall(r"\b([A-Z][\w$]*)\s+[a-z_$][\w$]*\s*[;=,)]", source))
+        # Approximate the call graph between app classes. Must handle OBFUSCATED
+        # (lowercase) class names like `c`, so we key off imports and `new`/extends
+        # rather than an uppercase-initial assumption. Non-app names captured here
+        # are harmless — callers/callees filter by the known class index.
+        refs: set[str] = set()
+        for imp in re.findall(r"^\s*import\s+([\w.$]+)\s*;", source, re.MULTILINE):
+            refs.add(imp.rsplit(".", 1)[-1])
+        refs |= set(re.findall(r"\bnew\s+([A-Za-z_$][\w$]*)", source))
+        refs |= set(re.findall(r"\b(?:extends|implements)\s+([A-Za-z_$][\w$]*)", source))
         return refs
 
     # ----- slicing --------------------------------------------------------
@@ -122,8 +127,12 @@ class AstSlicer:
 
         callers = self._callers(info) if self.opts.slice_ast else []
         callees = self._callees(info) if self.opts.slice_ast else []
+        call_sites = self._caller_call_sites(info) if self.opts.slice_ast else []
 
-        anchor_source = info.source + "\n" + "\n".join(callers + callees)
+        # Anchors are scanned over the whole neighbourhood, including caller call
+        # sites — that is how an anchor-poor class (a plain data holder) picks up
+        # the framework signal from the code that uses it.
+        anchor_source = info.source + "\n" + "\n".join(callers + callees + call_sites)
         anchors = find_sdk_anchors(anchor_source) if self.opts.inject_sdk_anchors else []
 
         return ContextSlice(
@@ -131,6 +140,7 @@ class AstSlicer:
             source=info.source,
             caller_signatures=callers[: self.opts.max_callers],
             callee_signatures=callees[: self.opts.max_callees],
+            caller_call_sites=call_sites,
             sdk_anchors=anchors,
             identifiers=self._obfuscated_identifiers(info),
         )
@@ -156,6 +166,38 @@ class AstSlicer:
             if info.simple in other.referenced_types:
                 out.append(f"// {other.fqn}")
                 out.extend(other.method_signatures[:2])
+        return out
+
+    def _caller_call_sites(self, info: ClassInfo, per_caller: int = 4) -> list[str]:
+        """Source lines where other classes USE ``info`` (construct it, declare a
+        variable of its type, or call its members).
+
+        These carry the real cross-class signal — string literals passed to its
+        constructor, SDK calls it is fed into — that a bare signature cannot. This
+        is what lets the model name an anchor-poor data-holder class from how its
+        callers treat it.
+        """
+        # Match the obfuscated simple name as a whole token, plus `varName.` uses
+        # of a variable declared as that type.
+        name_re = re.compile(rf"\b{re.escape(info.simple)}\b")
+        out: list[str] = []
+        for fqn, other in self.classes.items():
+            if fqn == info.fqn or info.simple not in other.referenced_types:
+                continue
+            # variables declared with this type, e.g. `c cVar = ...`
+            var_names = set(re.findall(rf"\b{re.escape(info.simple)}\s+([A-Za-z_$][\w$]*)", other.source))
+            var_use_re = re.compile(r"|".join(re.escape(v) + r"\." for v in var_names)) if var_names else None
+
+            picked = 0
+            for line in other.source.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith(("//", "*", "/*")):
+                    continue
+                if name_re.search(line) or (var_use_re and var_use_re.search(line)):
+                    out.append(f"// in {other.simple}: {stripped}")
+                    picked += 1
+                    if picked >= per_caller:
+                        break
         return out
 
     def _obfuscated_identifiers(self, info: ClassInfo) -> list[Identifier]:

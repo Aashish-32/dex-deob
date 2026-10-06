@@ -43,6 +43,9 @@ def build_prompt(slice_: ContextSlice) -> str:
 ## Immediate callers (what uses this class)
 {_bullet(slice_.caller_signatures)}
 
+## Call sites (how other classes use this one — literals and SDK calls are strong hints)
+{_bullet(slice_.caller_call_sites)}
+
 ## SDK anchors (non-renamable framework references — strong hints)
 {_bullet(slice_.sdk_anchors)}
 
