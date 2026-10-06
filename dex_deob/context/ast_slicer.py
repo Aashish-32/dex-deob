@@ -159,6 +159,46 @@ class AstSlicer:
         return out
 
     def _obfuscated_identifiers(self, info: ClassInfo) -> list[Identifier]:
+        # Prefer the AST: it distinguishes real fields/methods from method-body
+        # locals (a `Mac mac` local or JADX's `Throwable th` must not be treated
+        # as a field), and gives accurate access modifiers. Fall back to regex on
+        # parse failure (JADX "bad code").
+        if _HAVE_JAVALANG:
+            try:
+                return self._identifiers_ast(info)
+            except Exception:
+                pass
+        return self._identifiers_regex(info)
+
+    def _identifiers_ast(self, info: ClassInfo) -> list[Identifier]:
+        ids: list[Identifier] = []
+        seen: set[str] = set()
+
+        def add(kind: IdentifierKind, name: str, private: bool = False) -> None:
+            if is_obfuscated_name(name, kind.value):
+                ident = Identifier(kind=kind, name=name, qualifier=info.fqn, private=private)
+                if ident.key not in seen:
+                    seen.add(ident.key)
+                    ids.append(ident)
+
+        if is_obfuscated_name(info.simple):
+            add(IdentifierKind.CLASS, info.simple)
+
+        tree = javalang.parse.parse(info.source)
+        for type_decl in (tree.types or []):
+            if getattr(type_decl, "name", None) != info.simple:
+                continue
+            for member in getattr(type_decl, "body", []) or []:
+                T = type(member).__name__
+                if T == "MethodDeclaration":
+                    add(IdentifierKind.METHOD, member.name, "private" in member.modifiers)
+                elif T == "FieldDeclaration":
+                    for d in member.declarators:
+                        add(IdentifierKind.FIELD, d.name, "private" in member.modifiers)
+            break
+        return ids
+
+    def _identifiers_regex(self, info: ClassInfo) -> list[Identifier]:
         ids: list[Identifier] = []
         seen: set[str] = set()
 

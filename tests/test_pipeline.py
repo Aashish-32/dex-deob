@@ -80,7 +80,7 @@ def test_renamer_preserves_strings_and_comments():
 def test_renamer_renames_public_class_file(tmp_path):
     src = tmp_path / "src" / "com" / "example"
     src.mkdir(parents=True)
-    (src / "a.java").write_text("package com.example;\npublic class a { void b(){} }", encoding="utf-8")
+    (src / "a.java").write_text("package com.example;\npublic class a { void b() {} }", encoding="utf-8")
     renames = [
         Rename(Identifier(IdentifierKind.CLASS, "a", "com.example.a"), "ApiClient", 0.9),
         Rename(Identifier(IdentifierKind.METHOD, "b", "com.example.a"), "fetch", 0.9),
@@ -116,8 +116,9 @@ def test_private_members_are_scoped_per_class(tmp_path):
     assert "userId" not in b_src
 
 
-def test_member_sharing_class_name_does_not_corrupt_class(tmp_path):
-    # A private field named like its own class must never hijack the class token.
+def test_field_sharing_class_name_renamed_without_corrupting_class(tmp_path):
+    # The AST pass distinguishes a field named like its own class: the field is
+    # renamed, the class token is left intact. A flat name map cannot do this.
     pkg = tmp_path / "src" / "com" / "example"
     pkg.mkdir(parents=True)
     (pkg / "a.java").write_text("package com.example;\npublic class a { private int a; }", encoding="utf-8")
@@ -125,8 +126,38 @@ def test_member_sharing_class_name_does_not_corrupt_class(tmp_path):
     dst = tmp_path / "dst"
     Renamer(0.5).apply(tmp_path / "src", dst, renames)
     out = (dst / "com" / "example" / "a.java").read_text(encoding="utf-8")
-    assert "public class a" in out          # class token intact, not corrupted to userId
-    assert "userId" not in out              # member left for the AST pass, not mis-renamed
+    assert "public class a" in out          # class token intact
+    assert "private int userId;" in out     # field correctly renamed, no collision
+
+
+def test_class_field_method_sharing_name_renamed_independently(tmp_path):
+    # The real R8 case: a class `b`, a field `b`, and a method `b()` all share the
+    # name. The AST pass must rename each to a different name without collision.
+    pkg = tmp_path / "src" / "a"
+    pkg.mkdir(parents=True)
+    src = (
+        "package a;\n"
+        "public class b {\n"
+        "    private int b = 0;\n"
+        "    public b() {}\n"
+        "    public int b(int x) { this.b = x; return this.b; }\n"
+        "}\n"
+    )
+    (pkg / "b.java").write_text(src, encoding="utf-8")
+    renames = [
+        Rename(Identifier(IdentifierKind.CLASS, "b", "a.b"), "Timer", 0.9),
+        Rename(Identifier(IdentifierKind.FIELD, "b", "a.b", private=True), "millis", 0.9),
+        Rename(Identifier(IdentifierKind.METHOD, "b", "a.b"), "setMillis", 0.9),
+    ]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(tmp_path / "src", dst, renames)
+    out = (dst / "a" / "Timer.java").read_text(encoding="utf-8")   # file retargeted
+    assert "public class Timer" in out
+    assert "private int millis = 0;" in out
+    assert "public Timer()" in out                 # constructor renamed with class
+    assert "public int setMillis(int x)" in out
+    assert "this.millis = x;" in out
+    assert "return this.millis;" in out
 
 
 def test_public_members_stay_global(tmp_path):

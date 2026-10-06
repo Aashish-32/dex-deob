@@ -21,13 +21,13 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
 | Stage | Module | State | Notes |
 |---|---|---|---|
 | Phase 1 · Skeleton | `phase1_skeleton/jadx_runner.py` | 🟡 | Shells out to JADX; needs JADX on PATH. Untested against a real APK yet. |
-| Context · indexing | `context/ast_slicer.py` | 🟡 | Regex-based indexing works without deps; `javalang` backend path is stubbed to fall through. Call graph is an approximation. **Known bug (real-data):** the field regex also matches method-body locals (`Mac mac`, `Throwable th`), yielding false-positive renames — fix by extracting from javalang AST nodes. |
+| Context · indexing | `context/ast_slicer.py` | 🟡 | Class indexing/call-graph still regex (approximate). **Identifier extraction now uses the javalang AST** (`_identifiers_ast`) — real fields/methods only, accurate modifiers, no more method-body-local false positives (`Mac mac`, `Throwable th`); regex path kept as fallback for unparseable files. |
 | Context · SDK anchors | `context/sdk_anchors.py` | ✅ | Prefix + notable-name detection. |
 | Context · naming | `context/naming.py` | ✅ | R8 name heuristic. |
 | Phase 2 · prompt | `phase2_skin/prompt.py` | ✅ | Minimal sliced prompt. |
 | Phase 2 · schema | `phase2_skin/schema.py` | ✅ | Strict JSON parse + validation. |
 | Phase 2 · LLM | `phase2_skin/llm_client.py` | 🟡 | Ollama + echo backends; OpenAI not wired. Ollama path untested against a live server. |
-| Re-assembly | `reassembly/renamer.py` | 🟡 | Comment/string-aware rewrite (javalang token path verified). Renames the output file when its public class is renamed. **Private** members are scoped per owning class; class + non-private members stay global (see below). |
+| Re-assembly | `reassembly/renamer.py` + `reassembly/ast_renamer.py` | ✅ | **Scope-aware AST pass**: resolves each token's role, so a class / field / method sharing a name are renamed independently; cross-class public-member call sites updated via receiver-type resolution; imports updated; locals and SDK calls protected. Flat token rewrite kept as fallback for unparseable files. Renames the output file when its public class is renamed. |
 | Validation · compile | `validation/compiler.py` | 🟡 | Needs JDK. Per-file `javac`. |
 | Validation · metrics | `validation/metrics.py` | 🟡 | Cosine over embeddings; needs an embed model for real numbers. |
 | Dataset · mapping | `datasets/mapping.py` | ✅ | Parses R8 mapping.txt (original→obfuscated, inverted). |
@@ -35,17 +35,17 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
 
 ## Known limitations / next refinements
 
-1. **Scope-correct renaming — partially done.** Private members are now scoped to
-   their owning class (keyed by `Identifier.qualifier`), so two unrelated private
-   `a` fields in different classes no longer collide. Classes and non-private
-   members stay on the global map, because a public/protected member can be called
-   from another class and a flat name map must change all call sites together.
-   **Remaining:** (a) a private member whose obfuscated name equals its own class
-   name is skipped (not renamed) to avoid corrupting the class token — a flat map
-   can't tell the two tokens apart; (b) cross-class renaming of public members is
-   still global, so two different public `b()` methods can be forced to one name.
-   Both need an **AST binding pass** that resolves each identifier token to its
-   declaration (javalang AST + a small symbol table), replacing the flat name map.
+1. **Scope-correct renaming — done** via the AST binding pass (`ast_renamer.py`).
+   Classes, fields, and methods that R8 named with the same letter are renamed
+   independently; a member named like its own class is handled correctly; private
+   members never collide across classes; cross-class public-member call sites are
+   updated by resolving the receiver's declared type. Verified on real R8 DEX with
+   recompilability 1.0 (docs/EVAL.md, run 2).
+   **Remaining edges** (all fail safe — token left unchanged, never corrupted):
+   (a) a member call whose receiver type can't be resolved (e.g. a chained call
+   `foo().bar()`) is not renamed; (b) fully-qualified type references in code
+   (`a.b x` rather than an import) are not rewritten — JADX emits imports, so this
+   is rare; (c) nested/inner-class members key off the innermost class name.
 2. **Call graph is heuristic.** `_callers`/`_callees` use type-name references,
    not resolved method invocations. Upgrade to a real graph via `javalang` or
    tree-sitter once parsing is validated on JADX output.
