@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Pipeline outputs
+/out/
+/runs/
+*.log
+
+# JADX / build artifacts
+*.apk
+*.dex
+*.jar
+!samples/**/*.jar
+mapping.txt
+!samples/**/mapping.txt
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Keep the proposal deck in the repo, ignore temp exports
+~$*.pptx
+*.pdf

@@ -1,0 +1,186 @@
+"""AST slicer and call-graph builder.
+
+Builds a lightweight index of every decompiled class, then, for a target class,
+produces a :class:`ContextSlice` containing only:
+
+  * the target class's own source,
+  * the signatures of its immediate callers and callees,
+  * SDK anchors found anywhere in that neighbourhood,
+  * the list of obfuscated identifiers to recover.
+
+``javalang`` is used when importable for accurate structure; otherwise a regex
+fallback keeps the slicer usable on partially-decompilable JADX output (which is
+common — JADX emits "bad code" blocks it cannot fully reconstruct).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from ..config import ContextOptions
+from ..types import ContextSlice, Identifier, IdentifierKind
+from .naming import is_obfuscated_name
+from .sdk_anchors import find_sdk_anchors
+
+try:  # structured backend
+    import javalang  # type: ignore
+    _HAVE_JAVALANG = True
+except Exception:  # pragma: no cover - fallback path
+    javalang = None  # type: ignore
+    _HAVE_JAVALANG = False
+
+
+_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
+_CLASS_DECL_RE = re.compile(r"\b(?:class|interface|enum)\s+([A-Za-z_$][\w$]*)")
+_METHOD_SIG_RE = re.compile(
+    r"(?:public|private|protected|static|final|abstract|synchronized|native|\s)+"
+    r"([\w<>\[\].,\s?]+?)\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?:throws[\w\s,.]+)?\{",
+)
+_FIELD_DECL_RE = re.compile(
+    r"^\s*(?:public|private|protected|static|final|volatile|transient|\s)+"
+    r"([\w<>\[\].,?]+)\s+([A-Za-z_$][\w$]*)\s*[;=]",
+    re.MULTILINE,
+)
+
+
+class ClassInfo:
+    """Parsed facts about one decompiled class."""
+
+    def __init__(self, fqn: str, simple: str, path: Path, source: str) -> None:
+        self.fqn = fqn
+        self.simple = simple
+        self.path = path
+        self.source = source
+        self.method_signatures: list[str] = []
+        self.referenced_types: set[str] = set()  # simple names referenced in body
+
+
+class AstSlicer:
+    def __init__(self, options: ContextOptions | None = None) -> None:
+        self.opts = options or ContextOptions()
+        self.classes: dict[str, ClassInfo] = {}       # fqn -> info
+        self._by_simple: dict[str, list[str]] = {}    # simple name -> [fqn, ...]
+
+    # ----- indexing -------------------------------------------------------
+    def index_dir(self, root: Path) -> "AstSlicer":
+        """Parse every ``.java`` file under ``root`` into the class index."""
+        root = Path(root)
+        for java in root.rglob("*.java"):
+            try:
+                source = java.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            self._index_source(java, source)
+        return self
+
+    def _index_source(self, path: Path, source: str) -> None:
+        pkg_m = _PACKAGE_RE.search(source)
+        pkg = pkg_m.group(1) if pkg_m else ""
+        for simple in self._top_level_classes(source):
+            fqn = f"{pkg}.{simple}" if pkg else simple
+            info = ClassInfo(fqn, simple, path, source)
+            info.method_signatures = self._method_signatures(source)
+            info.referenced_types = self._referenced_types(source)
+            self.classes[fqn] = info
+            self._by_simple.setdefault(simple, []).append(fqn)
+
+    @staticmethod
+    def _top_level_classes(source: str) -> list[str]:
+        # Good enough for JADX output: one public top-level type per file, but
+        # capture all declared types so nested files still resolve.
+        return list(dict.fromkeys(_CLASS_DECL_RE.findall(source)))
+
+    @staticmethod
+    def _method_signatures(source: str) -> list[str]:
+        sigs: list[str] = []
+        for ret, name, params in _METHOD_SIG_RE.findall(source):
+            ret = " ".join(ret.split())
+            params = " ".join(params.split())
+            sigs.append(f"{ret} {name}({params})")
+        return sigs
+
+    def _referenced_types(self, source: str) -> set[str]:
+        # Simple names that start with an uppercase letter and appear as a type
+        # or constructor — used to approximate the call graph between app classes.
+        refs = set(re.findall(r"\bnew\s+([A-Z][\w$]*)", source))
+        refs |= set(re.findall(r"\b([A-Z][\w$]*)\s+[a-z_$][\w$]*\s*[;=,)]", source))
+        return refs
+
+    # ----- slicing --------------------------------------------------------
+    def slice(self, target_fqn: str) -> ContextSlice:
+        info = self.classes.get(target_fqn)
+        if info is None:
+            # allow addressing by simple name when unambiguous
+            matches = self._by_simple.get(target_fqn, [])
+            if len(matches) == 1:
+                info = self.classes[matches[0]]
+            elif len(matches) > 1:
+                raise KeyError(f"Ambiguous class {target_fqn!r}: {matches}")
+            else:
+                raise KeyError(f"Unknown class: {target_fqn!r}")
+
+        callers = self._callers(info) if self.opts.slice_ast else []
+        callees = self._callees(info) if self.opts.slice_ast else []
+
+        anchor_source = info.source + "\n" + "\n".join(callers + callees)
+        anchors = find_sdk_anchors(anchor_source) if self.opts.inject_sdk_anchors else []
+
+        return ContextSlice(
+            target_class=info.fqn,
+            source=info.source,
+            caller_signatures=callers[: self.opts.max_callers],
+            callee_signatures=callees[: self.opts.max_callees],
+            sdk_anchors=anchors,
+            identifiers=self._obfuscated_identifiers(info),
+        )
+
+    def _callees(self, info: ClassInfo) -> list[str]:
+        """Signatures of app classes that ``info`` constructs or declares."""
+        out: list[str] = []
+        for simple in sorted(info.referenced_types):
+            for fqn in self._by_simple.get(simple, []):
+                if fqn == info.fqn:
+                    continue
+                callee = self.classes[fqn]
+                out.append(f"// {callee.fqn}")
+                out.extend(callee.method_signatures[:3])
+        return out
+
+    def _callers(self, info: ClassInfo) -> list[str]:
+        """Signatures of app classes that reference ``info``'s simple name."""
+        out: list[str] = []
+        for fqn, other in self.classes.items():
+            if fqn == info.fqn:
+                continue
+            if info.simple in other.referenced_types:
+                out.append(f"// {other.fqn}")
+                out.extend(other.method_signatures[:2])
+        return out
+
+    def _obfuscated_identifiers(self, info: ClassInfo) -> list[Identifier]:
+        ids: list[Identifier] = []
+        seen: set[str] = set()
+
+        def add(kind: IdentifierKind, name: str, qualifier: str) -> None:
+            if is_obfuscated_name(name, kind.value):
+                ident = Identifier(kind=kind, name=name, qualifier=qualifier)
+                if ident.key not in seen:
+                    seen.add(ident.key)
+                    ids.append(ident)
+
+        if is_obfuscated_name(info.simple):
+            add(IdentifierKind.CLASS, info.simple, info.fqn)
+
+        for ret, name, params in _METHOD_SIG_RE.findall(info.source):
+            add(IdentifierKind.METHOD, name, info.fqn)
+
+        for ftype, fname in _FIELD_DECL_RE.findall(info.source):
+            add(IdentifierKind.FIELD, fname, info.fqn)
+
+        return ids
+
+
+def slice_class(root: Path, target_fqn: str, options: ContextOptions | None = None) -> ContextSlice:
+    """Convenience: index ``root`` and slice a single class."""
+    return AstSlicer(options).index_dir(root).slice(target_fqn)

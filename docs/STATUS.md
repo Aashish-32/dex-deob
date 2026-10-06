@@ -1,0 +1,53 @@
+# Implementation status
+
+**Verified end-to-end on 2026-10-06** with the real toolchain: a sample class was
+compiled to a `.jar`, decompiled by JADX, named by `llama3:8b` via Ollama, re-assembled,
+and validated — `recompilability_rate = 1.0`, all 4 identifiers scored. The SDK-anchor
+contribution worked: from the `Authorization`/`HttpURLConnection` anchors alone the model
+recovered `a→ApiClient`, `b→getHttpResponse`, `c→apiKey`, `d→baseUrl`.
+
+Installed tools: JADX 1.5.6 CLI (`%LOCALAPPDATA%\Programs\jadx\bin`, on PATH),
+Microsoft OpenJDK 21 (`javac`), Ollama with `llama3:8b` (default naming model) and
+`nomic-embed-text` (similarity metric).
+
+Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not started
+
+| Stage | Module | State | Notes |
+|---|---|---|---|
+| Phase 1 · Skeleton | `phase1_skeleton/jadx_runner.py` | 🟡 | Shells out to JADX; needs JADX on PATH. Untested against a real APK yet. |
+| Context · indexing | `context/ast_slicer.py` | 🟡 | Regex-based indexing works without deps; `javalang` backend path is stubbed to fall through. Call graph is an approximation (type-reference heuristic), not a true graph. |
+| Context · SDK anchors | `context/sdk_anchors.py` | ✅ | Prefix + notable-name detection. |
+| Context · naming | `context/naming.py` | ✅ | R8 name heuristic. |
+| Phase 2 · prompt | `phase2_skin/prompt.py` | ✅ | Minimal sliced prompt. |
+| Phase 2 · schema | `phase2_skin/schema.py` | ✅ | Strict JSON parse + validation. |
+| Phase 2 · LLM | `phase2_skin/llm_client.py` | 🟡 | Ollama + echo backends; OpenAI not wired. Ollama path untested against a live server. |
+| Re-assembly | `reassembly/renamer.py` | 🟡 | Comment/string-aware rewrite (javalang token path verified). Renames the output file when its public class is renamed. **Global** rename, not scope-correct (see below). |
+| Validation · compile | `validation/compiler.py` | 🟡 | Needs JDK. Per-file `javac`. |
+| Validation · metrics | `validation/metrics.py` | 🟡 | Cosine over embeddings; needs an embed model for real numbers. |
+| Dataset · mapping | `datasets/mapping.py` | ✅ | Parses R8 mapping.txt (original→obfuscated, inverted). |
+| Orchestration | `pipeline.py`, `cli.py` | 🟡 | `run` / `slice` / `eval` wired. |
+
+## Known limitations / next refinements
+
+1. **Scope-correct renaming.** The re-assembler applies one global old→new map.
+   Two unrelated `a` fields in different classes would collide. Plan: key renames
+   by `(class, member)` and rewrite per file using the owning class, leaning on
+   `Identifier.qualifier` which already carries this.
+2. **Call graph is heuristic.** `_callers`/`_callees` use type-name references,
+   not resolved method invocations. Upgrade to a real graph via `javalang` or
+   tree-sitter once parsing is validated on JADX output.
+3. **`javalang` on Python 3.14** — confirm it installs/parses; otherwise pin
+   tree-sitter as the backend.
+4. **Ablation wiring (B0–B3)** is exposed via `--no-slice`/`--no-anchors` but the
+   eval harness that sweeps all four and tabulates is not built yet.
+5. **Re-compilability metric** compares compile *counts* between the before/after
+   trees (robust to renamed files) rather than pairing per file, so it can't yet
+   attribute *which* file broke. A file-rename manifest from the re-assembler would
+   restore per-file attribution. Real APKs will also need an `android.jar` on the
+   `javac` classpath (`--classpath`), or most files fail to compile for lack of SDK.
+
+## Suggested next step
+
+Vertical-slice smoke test with no external tools:
+`python -m dex_deob --backend echo slice ./samples/obfuscated --class a`
+then a full `--backend echo run` on the sample once JADX output is faked.

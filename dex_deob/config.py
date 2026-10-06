@@ -1,0 +1,72 @@
+"""Run configuration for the de-obfuscation pipeline.
+
+A single ``Config`` object is threaded through every stage so that paths, the
+chosen LLM, and ablation settings live in one place. Values resolve in this
+order: explicit argument > environment variable > sensible default.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+# Which parts of the context engine are enabled. Maps onto the B0-B3 ablation
+# from the proposal: B1 = neither, B2 = slicing only, B3 = slicing + anchors.
+@dataclass
+class ContextOptions:
+    slice_ast: bool = True          # isolate target class + immediate call graph
+    inject_sdk_anchors: bool = True  # add framework refs R8 cannot rename
+    max_callers: int = 8            # cap neighbourhood size to control prompt length
+    max_callees: int = 8
+
+
+@dataclass
+class LLMOptions:
+    backend: str = "ollama"         # "ollama" | "openai" | "echo" (offline stub)
+    model: str = "llama3:8b"
+    host: str = field(default_factory=lambda: os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
+    api_key: str | None = field(default_factory=lambda: os.environ.get("OPENAI_API_KEY"))
+    temperature: float = 0.0        # deterministic naming by default
+    timeout_s: int = 120
+    embed_model: str = "nomic-embed-text"  # for the similarity metric
+
+
+@dataclass
+class Config:
+    # --- Inputs / outputs ---
+    input_path: Path | None = None
+    out_dir: Path = Path("out")
+
+    # --- External tool locations (fall back to PATH lookup if None) ---
+    jadx_bin: str = field(default_factory=lambda: os.environ.get("JADX_BIN", "jadx"))
+    javac_bin: str = field(default_factory=lambda: os.environ.get("JAVAC_BIN", "javac"))
+
+    # --- Stage settings ---
+    context: ContextOptions = field(default_factory=ContextOptions)
+    llm: LLMOptions = field(default_factory=LLMOptions)
+
+    # --- Behaviour ---
+    confidence_threshold: float = 0.5  # drop renames the model is unsure about
+    verbose: bool = False
+
+    def __post_init__(self) -> None:
+        if self.input_path is not None:
+            self.input_path = Path(self.input_path)
+        self.out_dir = Path(self.out_dir)
+
+    # Directory where Phase 1 writes decompiled Java.
+    @property
+    def skeleton_dir(self) -> Path:
+        return self.out_dir / "skeleton"
+
+    # Directory where re-assembly writes renamed Java.
+    @property
+    def skin_dir(self) -> Path:
+        return self.out_dir / "skin"
+
+    # Where intermediate artifacts (slices, prompts, raw LLM output) land.
+    @property
+    def work_dir(self) -> Path:
+        return self.out_dir / "work"

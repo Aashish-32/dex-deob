@@ -1,0 +1,104 @@
+# DEX De-obfuscation — Two-Phase LLM Pipeline
+
+Recover meaningful identifier names from **R8/ProGuard-obfuscated Android apps** by
+adapting SK²Decompile's *Skeleton → Skin* methodology from native binaries to
+**Android DEX bytecode → Java**.
+
+```
+Obfuscated APK/JAR (R8/ProGuard)
+   │
+   ▼  Phase 1 · SKELETON
+JADX decompile  ──►  valid Java with placeholder names (a, b, c)
+   │
+   ▼  CONTEXT ENGINE
+AST & call-graph slicer (javalang/tree-sitter) + SDK anchor injection
+   │
+   ▼  Phase 2 · SKIN
+LLM (Ollama / API)  ──►  JSON identifier map  { old → new, confidence }
+   │
+   ▼  RE-ASSEMBLY
+apply renames via AST
+   │
+   ▼
+De-obfuscated, readable Java  ──►  VALIDATION (javac + metrics)
+```
+
+The key contribution is **AST-guided context injection**: instead of dumping a whole
+codebase into the prompt, each class is sliced to its own AST plus the signatures of
+its immediate callers/callees, and anchored with framework references R8 cannot rename
+(`android.security.keystore`, `java.net.HttpURLConnection`, …). The LLM is constrained
+to a strict JSON schema.
+
+## Status
+
+Early scaffold. Stage-by-stage implementation state is tracked in [docs/STATUS.md](docs/STATUS.md).
+
+## Project layout
+
+```
+dex_deob/                 Python package — the pipeline
+  cli.py                  Command-line entry point
+  config.py               Run configuration
+  pipeline.py             Orchestrates the stages end to end
+  phase1_skeleton/        JADX wrapper (DEX/APK → Java)
+  context/                AST slicer, call graph, SDK anchors
+  phase2_skin/            LLM client, prompt builder, output schema
+  reassembly/             Applies the rename map back onto the source
+  validation/             javac compile check + evaluation metrics
+  datasets/               R8 mapping.txt parser (ground truth)
+samples/                  Small hand-made inputs for a vertical slice
+tests/                    Unit tests
+docs/                     Status + design notes
+```
+
+## Requirements
+
+- **Python 3.10+** (developed against 3.14)
+- **JADX** (CLI) — Phase 1 decompiler · https://github.com/skylot/jadx
+- **JDK 17+** (`javac`) — validation/recompile step
+- **Ollama** (optional, for local inference) · https://ollama.com — default model `llama3:8b` (any code-capable model works; set with `--model`)
+
+Python deps:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+External tools are discovered on `PATH`, or pointed to explicitly via config /
+environment variables (`JADX_BIN`, `JAVAC_BIN`, `OLLAMA_HOST`). See
+[docs/SETUP.md](docs/SETUP.md).
+
+## Quick start
+
+```bash
+# 1. De-obfuscate an APK/JAR end to end
+python -m dex_deob run path/to/app.apk --out ./out --model llama3:8b
+
+# 2. Run only the context slicer on already-decompiled Java (no external tools)
+python -m dex_deob slice ./samples/obfuscated --class a
+
+# 3. Evaluate against R8 ground truth
+python -m dex_deob eval ./out --mapping mapping.txt
+```
+
+## Evaluation
+
+Two metrics, mirroring SK²Decompile's two phase rewards:
+
+| Metric | What it measures | How |
+|---|---|---|
+| **Skin quality** | identifier semantic similarity | `cos(embed(predicted), embed(original))` |
+| **Skeleton integrity** | re-compilability rate | % of files that still pass `javac` after renaming |
+
+Baselines / context ablation:
+
+| | Setup |
+|---|---|
+| **B0** | Raw JADX (no renaming) |
+| **B1** | Naïve LLM (whole file in prompt) |
+| **B2** | AST slicing (class + call graph) |
+| **B3** | + SDK anchors (full pipeline) |
+
+## References
+
+See the project proposal deck and `docs/REFERENCES.md`.

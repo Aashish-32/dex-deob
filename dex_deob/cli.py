@@ -1,0 +1,148 @@
+"""Command-line interface.
+
+    python -m dex_deob run   app.apk --out ./out --model qwen2.5-coder:7b
+    python -m dex_deob slice ./out/skeleton --class a
+    python -m dex_deob eval  ./out --mapping mapping.txt
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .config import Config, ContextOptions, LLMOptions
+
+
+def _build_config(args: argparse.Namespace) -> Config:
+    ctx = ContextOptions(
+        slice_ast=not args.no_slice,
+        inject_sdk_anchors=not args.no_anchors,
+    )
+    llm = LLMOptions(backend=args.backend, model=args.model)
+    return Config(
+        input_path=getattr(args, "input", None),
+        out_dir=Path(args.out),
+        context=ctx,
+        llm=llm,
+        confidence_threshold=args.min_confidence,
+        verbose=args.verbose,
+    )
+
+
+# --------------------------------------------------------------------------
+def cmd_run(args: argparse.Namespace) -> int:
+    from .pipeline import Pipeline
+
+    cfg = _build_config(args)
+    renames = Pipeline(cfg).run()
+    print(f"Done. {len(renames)} renames. Output in {cfg.skin_dir}")
+    print(f"Rename map: {cfg.work_dir / 'renames.json'}")
+    return 0
+
+
+def cmd_slice(args: argparse.Namespace) -> int:
+    from .context.ast_slicer import AstSlicer
+
+    cfg = _build_config(args)
+    slicer = AstSlicer(cfg.context).index_dir(Path(args.skeleton))
+    if args.target:
+        slice_ = slicer.slice(args.target)
+        from .phase2_skin.prompt import build_prompt
+
+        print(build_prompt(slice_))
+    else:
+        print(f"Indexed {len(slicer.classes)} classes:")
+        for fqn in sorted(slicer.classes):
+            ids = slicer.slice(fqn).identifiers
+            if ids:
+                print(f"  {fqn}  ({len(ids)} obfuscated identifiers)")
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from .datasets.mapping import parse_mapping
+    from .phase2_skin.llm_client import build_client
+    from .validation.metrics import recompilability_rate, semantic_similarity
+
+    cfg = _build_config(args)
+    out = Path(args.out)
+    report: dict = {}
+
+    # Skin quality (needs ground truth).
+    if args.mapping:
+        mapping = parse_mapping(Path(args.mapping))
+        renames_file = cfg.work_dir / "renames.json"
+        if not renames_file.exists():
+            print(f"No rename map at {renames_file}; run `run` first.", file=sys.stderr)
+            return 2
+        proposed = json.loads(renames_file.read_text(encoding="utf-8"))
+        pred_to_truth: dict[str, str] = {}
+        for fqn, items in proposed.items():
+            for item in items:
+                # Class names resolve against the fully-qualified obfuscated name;
+                # members resolve within their owning class.
+                if item.get("kind") == "class":
+                    truth = mapping.original_class(fqn)
+                else:
+                    truth = mapping.original_member(fqn, item["old"])
+                if truth:
+                    pred_to_truth[item["new"]] = truth.rsplit(".", 1)[-1]
+        client = build_client(cfg.llm)
+        report["semantic_similarity"] = semantic_similarity(client, pred_to_truth)
+        report["n_identifiers_scored"] = len(pred_to_truth)
+
+    # Skeleton integrity.
+    if (out / "skeleton").exists() and (out / "skin").exists():
+        rate, still, base = recompilability_rate(
+            out / "skeleton", out / "skin", javac_bin=cfg.javac_bin
+        )
+        report["recompilability_rate"] = rate
+        report["files_compiling_after"] = still
+        report["files_compiling_before"] = base
+
+    print(json.dumps(report, indent=2))
+    (out / "eval.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+# --------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    # Shared options live on a parent parser so they work both before AND after
+    # the subcommand, e.g. `dex_deob run app.apk --out ./out --model llama3:8b`.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--out", default="out", help="output directory (default: out)")
+    common.add_argument("--backend", default="ollama", choices=["ollama", "openai", "echo"])
+    common.add_argument("--model", default="llama3:8b", help="LLM model id")
+    common.add_argument("--min-confidence", type=float, default=0.5, dest="min_confidence")
+    common.add_argument("--no-slice", action="store_true", help="ablation: disable AST slicing (B1)")
+    common.add_argument("--no-anchors", action="store_true", help="ablation: disable SDK anchors (B2)")
+    common.add_argument("-v", "--verbose", action="store_true")
+
+    p = argparse.ArgumentParser(prog="dex_deob", description=__doc__, parents=[common])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    r = sub.add_parser("run", parents=[common], help="full pipeline: APK/JAR -> de-obfuscated Java")
+    r.add_argument("input", help="path to .apk / .jar / .dex")
+    r.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("slice", parents=[common], help="index decompiled Java and show slices/prompts")
+    s.add_argument("skeleton", help="directory of decompiled .java")
+    s.add_argument("--class", dest="target", help="target class to build a prompt for")
+    s.set_defaults(func=cmd_slice)
+
+    e = sub.add_parser("eval", parents=[common], help="evaluate an output dir against R8 ground truth")
+    e.add_argument("--mapping", help="path to R8 mapping.txt")
+    e.set_defaults(func=cmd_eval)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
