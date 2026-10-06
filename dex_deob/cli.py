@@ -20,7 +20,7 @@ def _build_config(args: argparse.Namespace) -> Config:
         slice_ast=not args.no_slice,
         inject_sdk_anchors=not args.no_anchors,
     )
-    llm = LLMOptions(backend=args.backend, model=args.model)
+    llm = LLMOptions(backend=args.backend, model=args.model, think=args.think)
     return Config(
         input_path=getattr(args, "input", None),
         out_dir=Path(args.out),
@@ -118,6 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--min-confidence", type=float, default=0.5, dest="min_confidence")
     common.add_argument("--no-slice", action="store_true", help="ablation: disable AST slicing (B1)")
     common.add_argument("--no-anchors", action="store_true", help="ablation: disable SDK anchors (B2)")
+    common.add_argument("--think", dest="think", action="store_true", default=None,
+                        help="enable reasoning for thinking models (default: server default)")
+    common.add_argument("--no-think", dest="think", action="store_false",
+                        help="disable reasoning (e.g. qwen3) — avoids recall collapse with JSON output")
     common.add_argument("-v", "--verbose", action="store_true")
 
     p = argparse.ArgumentParser(prog="dex_deob", description=__doc__, parents=[common])
