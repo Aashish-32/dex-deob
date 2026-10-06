@@ -31,20 +31,27 @@ class OllamaClient:
     def complete(self, system: str, user: str) -> str:
         import requests
 
-        resp = requests.post(
-            f"{self.opts.host}/api/chat",
-            json={
-                "model": self.opts.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "format": IDENTIFIER_MAP_SCHEMA,  # constrained decoding
-                "stream": False,
-                "options": {"temperature": self.opts.temperature},
-            },
-            timeout=self.opts.timeout_s,
-        )
+        # Disable reasoning for thinking models (e.g. qwen3): their <think> phase
+        # conflicts with constrained-JSON decoding and collapses recall. We set
+        # both the Ollama `think` flag (newer servers) and qwen3's `/no_think`
+        # prompt switch (works regardless of server version).
+        if self.opts.think is False:
+            user = user + "\n/no_think"
+
+        payload = {
+            "model": self.opts.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "format": IDENTIFIER_MAP_SCHEMA,  # constrained decoding
+            "stream": False,
+            "options": {"temperature": self.opts.temperature},
+        }
+        if self.opts.think is not None:
+            payload["think"] = self.opts.think
+
+        resp = requests.post(f"{self.opts.host}/api/chat", json=payload, timeout=self.opts.timeout_s)
         resp.raise_for_status()
         return resp.json()["message"]["content"]
 

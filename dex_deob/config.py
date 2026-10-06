@@ -31,6 +31,7 @@ class LLMOptions:
     temperature: float = 0.0        # deterministic naming by default
     timeout_s: int = 120
     embed_model: str = "nomic-embed-text"  # for the similarity metric
+    think: bool | None = None       # reasoning models: None=default, False=disable <think>
 
 
 @dataclass

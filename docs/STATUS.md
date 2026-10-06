@@ -11,6 +11,11 @@ with R8 (`tools/build_dataset.py`), decompiled, named with `llama3:8b`, re-assem
 validated — recompilability 1.0, semantic similarity 0.43, with strong recoveries like
 `a.a→SignatureGenerator`/`b()→generateHmac` (truth `CryptoUtil.sign`). See docs/EVAL.md.
 
+**Model comparison** (same sample, AST pipeline) in docs/RESULTS.md: llama3:8b (n=6,
+0.42), qwen3:14b default collapses to n=1 (thinking vs JSON), qwen3:14b `--no-think`
+restores n=6 at 0.45 and 6× faster, gemma4:12b emits nothing (n=0). Use an instruct
+model or a reasoning model with `--no-think` for this structured-output task.
+
 Installed tools: JADX 1.5.6 CLI (`%LOCALAPPDATA%\Programs\jadx\bin`, on PATH),
 Microsoft OpenJDK 21 (`javac`), Android SDK (`%LOCALAPPDATA%\Android\Sdk`: android.jar,
 R8 in build-tools, platform-tools), Ollama with `llama3:8b` (default naming model) and
