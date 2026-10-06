@@ -50,3 +50,31 @@ class `b` whose own method is also `b`).
    are renamed independently even when they share a name.
 
 Both motivate replacing the flat name-map rewrite with an AST-driven, scope-aware pass.
+
+## Run 2 — after the AST binding pass (2026-10-06)
+
+Same dataset and commands, now with AST-based extraction (`ast_slicer._identifiers_ast`)
+and the scope-aware AST renamer (`reassembly/ast_renamer.py`).
+
+| Metric | Run 1 (flat) | Run 2 (AST) |
+|---|---|---|
+| Recompilability rate | 1.0 | **1.0** |
+| Semantic similarity | 0.43 | 0.42 (model-bound) |
+| False-positive renames (`mac`, `th`, locals) | yes | **none** |
+
+**What the AST pass fixed, verified in the output:**
+
+* **Three-way name collision resolved.** In `a.b`, the class `b`, field `b`
+  (timeoutMillis, not proposed by the model), and method `b` (not proposed) are all
+  handled independently: class → `ApiTokenRequester`, while field `b` / method `b`
+  and every `this.b` stay `b` consistently. The flat map could not do this.
+* **Implicit-this call sites renamed.** `a(str)` → `buildJsonRequest(str)` inside the
+  renamed method, matching its declaration.
+* **Cross-file public-method calls updated** by resolving the receiver's declared
+  type: in `Main`, `cVar.getApplicationLabel()` and `aVar.hmacSha256(...)`.
+* **Imports fixed without touching the package segment:** `import a.a;` →
+  `import a.SHA256Hasher;` (the package `a` is preserved).
+* **No false positives:** locals (`str`, `th`, `i`), `f1a`, and SDK calls untouched.
+
+Similarity is model-bound (llama3:8b), not pipeline-bound — e.g. it reads
+`UserSession` as `AppConfig`. The win here is correctness/scope, not raw similarity.

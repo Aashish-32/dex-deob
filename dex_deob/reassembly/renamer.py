@@ -1,13 +1,14 @@
 """Apply renames onto Java source.
 
+Primary path: a scope-aware AST pass (:mod:`ast_renamer`) that resolves each
+identifier token's role, so a class, a field, and a method that R8 named with the
+same letter are renamed independently. If a file cannot be parsed (JADX emits
+"bad code" it cannot fully reconstruct), we fall back to a flat, comment/string-
+aware token rewrite so the run still completes.
+
 Renaming must never touch identifiers inside string literals or comments, or the
 code may stop compiling (slide 7: renaming is only credited when files still pass
-javac). We tokenize with ``javalang`` when available and rewrite only NAME
-tokens; otherwise we fall back to a comment/string-aware regex pass.
-
-This is intentionally a global name substitution for the scaffold. Scope-correct
-renaming (two unrelated ``a`` fields in different classes) is a planned
-refinement tracked in docs/STATUS.md.
+javac).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import re
 from pathlib import Path
 
 from ..types import IdentifierKind, Rename
+from .ast_renamer import rewrite_ast
 
 try:
     import javalang  # type: ignore
@@ -29,40 +31,63 @@ class Renamer:
     def __init__(self, confidence_threshold: float = 0.5) -> None:
         self.confidence_threshold = confidence_threshold
 
-    def _scoped_maps(self, renames: list[Rename]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-        """Partition renames into a global map and per-class maps.
+    def _project_model(self, renames: list[Rename], src_dir: Path):
+        """Build the inputs the AST renamer needs, plus a flat fallback map.
 
-        * **Class** renames and **non-private member** renames go in the global
-          map: class names are referenced project-wide, and a public/protected
-          member may be called from other classes, so its name must change
-          everywhere at once or those call sites stop compiling.
-        * **Private member** renames are keyed by their owning class, because a
-          private field/method can only be referenced inside its own class. This
-          is what prevents two unrelated private ``a`` fields in different classes
-          from colliding on a single global name.
+        Returns (class_map, method_maps, field_maps, simple_to_fqn, flat_map):
+          * class_map      {old simple class name -> new}
+          * method_maps    {class fqn -> {old method -> new}}
+          * field_maps     {class fqn -> {old field  -> new}}
+          * simple_to_fqn  {simple class name -> fqn} for unambiguous classes
+          * flat_map       {old name -> new} used only when a file won't parse
 
-        Within each bucket the highest-confidence proposal wins on a name clash.
+        Highest-confidence proposal wins on any name clash within a bucket.
         """
-        global_best: dict[str, tuple[str, float]] = {}
-        per_class_best: dict[str, dict[str, tuple[str, float]]] = {}
+        class_best: dict[str, tuple[str, float]] = {}
+        method_best: dict[str, dict[str, tuple[str, float]]] = {}
+        field_best: dict[str, dict[str, tuple[str, float]]] = {}
+        flat_best: dict[str, tuple[str, float]] = {}
 
-        def consider(table: dict[str, tuple[str, float]], old: str, new: str, conf: float) -> None:
-            if old not in table or conf > table[old][1]:
-                table[old] = (new, conf)
+        def consider(table: dict[str, tuple[str, float]], key: str, new: str, conf: float) -> None:
+            if key not in table or conf > table[key][1]:
+                table[key] = (new, conf)
 
+        known_fqns: set[str] = set()
         for r in renames:
             if r.confidence < self.confidence_threshold:
                 continue
             ident = r.identifier
-            is_private_member = ident.private and ident.kind in (IdentifierKind.METHOD, IdentifierKind.FIELD)
-            if is_private_member and ident.qualifier:
-                consider(per_class_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
-            else:
-                consider(global_best, ident.name, r.new_name, r.confidence)
+            consider(flat_best, ident.name, r.new_name, r.confidence)
+            if ident.qualifier:
+                known_fqns.add(ident.qualifier)
+            if ident.kind is IdentifierKind.CLASS:
+                consider(class_best, ident.name, r.new_name, r.confidence)
+            elif ident.kind is IdentifierKind.METHOD and ident.qualifier:
+                consider(method_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
+            elif ident.kind is IdentifierKind.FIELD and ident.qualifier:
+                consider(field_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
 
-        global_map = {old: new for old, (new, _) in global_best.items()}
-        per_class = {fqn: {old: new for old, (new, _) in d.items()} for fqn, d in per_class_best.items()}
-        return global_map, per_class
+        # Add fqns of every class on disk so receiver types resolve even for
+        # classes that were not themselves renamed.
+        for java in Path(src_dir).rglob("*.java"):
+            fqn = _file_fqn(java.read_text(encoding="utf-8", errors="replace"))
+            if fqn:
+                known_fqns.add(fqn)
+
+        # simple -> fqn, dropping any simple name that maps to more than one class.
+        simple_counts: dict[str, set[str]] = {}
+        for fqn in known_fqns:
+            simple_counts.setdefault(fqn.rsplit(".", 1)[-1], set()).add(fqn)
+        simple_to_fqn = {s: next(iter(fqns)) for s, fqns in simple_counts.items() if len(fqns) == 1}
+
+        unwrap = lambda tbl: {k: {o: n for o, (n, _) in d.items()} for k, d in tbl.items()}
+        return (
+            {o: n for o, (n, _) in class_best.items()},
+            unwrap(method_best),
+            unwrap(field_best),
+            simple_to_fqn,
+            {o: n for o, (n, _) in flat_best.items()},
+        )
 
     # ----- single source --------------------------------------------------
     def rewrite_source(self, source: str, mapping: dict[str, str]) -> str:
@@ -122,34 +147,22 @@ class Renamer:
         """Copy ``src_dir`` to ``dst_dir`` with renames applied. Returns the
         number of files written."""
         src_dir, dst_dir = Path(src_dir), Path(dst_dir)
-        global_map, per_class = self._scoped_maps(renames)
+        class_map, method_maps, field_maps, simple_to_fqn, flat_map = self._project_model(renames, src_dir)
         count = 0
         for java in src_dir.rglob("*.java"):
             rel = java.relative_to(src_dir)
             source = java.read_text(encoding="utf-8", errors="replace")
 
-            # A file's effective map = global renames, plus the private-member
-            # renames of the class this file defines (which win on any clash).
-            file_map = dict(global_map)
-            fqn = _file_fqn(source)
-            if fqn and fqn in per_class:
-                class_simple = fqn.rsplit(".", 1)[-1]
-                for old, new in per_class[fqn].items():
-                    # A flat name map cannot tell a member token from a same-named
-                    # type token, so never let a private member named like its own
-                    # class hijack the class token. Such members need the AST-based
-                    # pass (docs/STATUS.md); skipping leaves them un-renamed, never
-                    # corrupted.
-                    if old == class_simple:
-                        continue
-                    file_map[old] = new
-
-            new_source = self.rewrite_source(source, file_map)
+            # Primary: scope-aware AST rename. Falls back to the flat rewrite only
+            # when the file cannot be parsed.
+            new_source = rewrite_ast(source, class_map, method_maps, field_maps, simple_to_fqn)
+            if new_source is None:
+                new_source = self.rewrite_source(source, flat_map)
 
             # Java requires a public top-level class to live in a file of the
             # same name, so if we renamed it, rename the file too — otherwise
             # the output cannot compile and the re-compilability metric is wrong.
-            rel = _retarget_filename(rel, source, file_map)
+            rel = _retarget_filename(rel, source, class_map)
 
             target = dst_dir / rel
             target.parent.mkdir(parents=True, exist_ok=True)
