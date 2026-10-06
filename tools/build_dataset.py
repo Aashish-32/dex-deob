@@ -1,0 +1,127 @@
+"""Build a ground-truth de-obfuscation dataset with R8.
+
+Pipeline:  .java  --javac-->  .class  --jar-->  input.jar  --R8-->  classes.dex + mapping.txt
+
+This is the "obfuscation testbed" from the proposal (slide 6): build reproducible
+obfuscated binaries from source so that mapping.txt gives the true name behind
+every obfuscated identifier. The emitted DEX feeds the de-obfuscation pipeline;
+mapping.txt feeds `dex_deob eval`.
+
+Requires the Android SDK (android.jar for the R8 library, and R8 itself, which
+ships inside build-tools' lib/d8.jar). Point --sdk at the SDK root or set
+ANDROID_HOME / ANDROID_SDK_ROOT.
+
+Example:
+    python tools/build_dataset.py --src samples/app_src --rules samples/r8-rules.pro --out out/dataset
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _find_sdk(explicit: str | None) -> Path:
+    for cand in (explicit, os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+                 os.path.expandvars(r"%LOCALAPPDATA%\Android\Sdk")):
+        if cand and Path(cand).is_dir():
+            return Path(cand)
+    sys.exit("Android SDK not found. Pass --sdk or set ANDROID_HOME.")
+
+
+def _latest(dir_: Path) -> Path:
+    items = sorted((p for p in dir_.iterdir() if p.is_dir()), key=lambda p: p.name)
+    if not items:
+        sys.exit(f"Nothing installed under {dir_}")
+    return items[-1]
+
+
+def _android_jar(sdk: Path) -> Path:
+    platforms = sdk / "platforms"
+    if not platforms.is_dir():
+        sys.exit(f"No platforms installed under {platforms}. Run sdkmanager \"platforms;android-34\".")
+    jar = _latest(platforms) / "android.jar"
+    if not jar.exists():
+        sys.exit(f"android.jar missing at {jar}")
+    return jar
+
+
+def _r8_jar(sdk: Path) -> Path:
+    bt = sdk / "build-tools"
+    if not bt.is_dir():
+        sys.exit(f"No build-tools installed under {bt}. Run sdkmanager \"build-tools;34.0.0\".")
+    jar = _latest(bt) / "lib" / "d8.jar"   # d8.jar bundles R8 (com.android.tools.r8.R8)
+    if not jar.exists():
+        sys.exit(f"R8 (d8.jar) missing at {jar}")
+    return jar
+
+
+def _run(cmd: list[str], **kw) -> None:
+    print("$", " ".join(cmd))
+    subprocess.run(cmd, check=True, **kw)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--src", required=True, help="directory of .java sources")
+    ap.add_argument("--rules", required=True, help="R8 keep-rules .pro file")
+    ap.add_argument("--out", default="out/dataset", help="output directory")
+    ap.add_argument("--sdk", help="Android SDK root (else ANDROID_HOME / default)")
+    ap.add_argument("--javac", default="javac")
+    ap.add_argument("--jar", default="jar")
+    ap.add_argument("--java", default="java")
+    args = ap.parse_args()
+
+    sdk = _find_sdk(args.sdk)
+    android_jar = _android_jar(sdk)
+    r8_jar = _r8_jar(sdk)
+    print(f"SDK:        {sdk}")
+    print(f"android.jar {android_jar}")
+    print(f"R8:         {r8_jar}")
+
+    src = Path(args.src)
+    out = Path(args.out)
+    classes = out / "classes"
+    if out.exists():
+        shutil.rmtree(out)
+    classes.mkdir(parents=True)
+
+    java_files = [str(p) for p in src.rglob("*.java")]
+    if not java_files:
+        sys.exit(f"No .java under {src}")
+
+    # 1) compile
+    _run([args.javac, "-d", str(classes), *java_files])
+
+    # 2) jar
+    input_jar = out / "input.jar"
+    _run([args.jar, "--create", "--file", str(input_jar), "-C", str(classes), "."])
+
+    # 3) R8 obfuscate -> DEX + mapping.txt
+    mapping = out / "mapping.txt"
+    _run([
+        args.java, "-cp", str(r8_jar), "com.android.tools.r8.R8",
+        "--release",
+        "--min-api", "26",
+        "--lib", str(android_jar),
+        "--output", str(out),
+        "--pg-map-output", str(mapping),
+        "--pg-conf", str(args.rules),
+        str(input_jar),
+    ])
+
+    dex = out / "classes.dex"
+    print("\nDataset built:")
+    print(f"  DEX:     {dex}  ({'ok' if dex.exists() else 'MISSING'})")
+    print(f"  mapping: {mapping}  ({'ok' if mapping.exists() else 'MISSING'})")
+    print(f"\nNext:\n  python -m dex_deob run {dex} --out out/run --model llama3:8b")
+    print(f"  python -m dex_deob eval --out out/run --mapping {mapping}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
