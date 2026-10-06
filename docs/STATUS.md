@@ -56,8 +56,14 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
    tree-sitter once parsing is validated on JADX output.
 3. **`javalang` on Python 3.14** — confirm it installs/parses; otherwise pin
    tree-sitter as the backend.
-4. **Ablation wiring (B0–B3)** is exposed via `--no-slice`/`--no-anchors` but the
-   eval harness that sweeps all four and tabulates is not built yet.
+4. **Ablation (B0–B3) — harness done, result inconclusive on tiny data.**
+   `tools/run_ablation.py` sweeps B0–B3 on one app; `tools/run_corpus.py` builds a
+   corpus and averages. On the 2-app corpus B1≈B2≈B3 (within noise); run-to-run
+   variance is large (same B1 config: 0.44 vs 0.78) because n is tiny and the backend
+   isn't deterministic at temp 0. A meaningful ablation needs a larger dataset +
+   multi-seed averaging (docs/RESULTS.md Exp 3). **The call graph bug that made slicing
+   a no-op (obfuscated lowercase class names ignored) is fixed**, and the slicer now
+   injects caller **call-site snippets**, not just signatures.
 5. **Re-compilability metric** compares compile *counts* between the before/after
    trees (robust to renamed files) rather than pairing per file, so it can't yet
    attribute *which* file broke. A file-rename manifest from the re-assembler would
@@ -66,6 +72,10 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
 
 ## Suggested next step
 
-Vertical-slice smoke test with no external tools:
-`python -m dex_deob --backend echo slice ./samples/obfuscated --class a`
-then a full `--backend echo run` on the sample once JADX output is faked.
+The tool and the whole evaluation framework (R8 testbed, B0–B3 ablation, corpus
+aggregation, model comparison) are complete and verified end to end. The one real gap
+to a publishable evaluation is **dataset scale** — a handful of synthetic apps gives
+numbers dominated by noise. To close it: grow the corpus (more synthetic apps in
+`tools/run_corpus.py::APPS`, or real R8-built apps) and add **multi-seed averaging** to
+`run_ablation.py` to tame the temp-0 backend variance. A stronger model
+(`qwen3:14b --no-think`, or a 30–70B model via Unity HPC) would lift name quality.
