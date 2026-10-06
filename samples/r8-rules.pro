@@ -13,6 +13,7 @@
 -dontoptimize
 -dontwarn **
 
-# Keep the mapping readable and stable.
--useuniqueclassmembernames
--printmapping mapping.txt
+# NOTE: the mapping file is written via R8's --pg-map-output flag (see
+# tools/build_dataset.py). Do not add -printmapping here: R8 resolves its
+# relative path against this rules file's directory and would clobber the
+# hand-written samples/mapping.txt.

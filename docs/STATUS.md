@@ -6,8 +6,14 @@ and validated — `recompilability_rate = 1.0`, all 4 identifiers scored. The SD
 contribution worked: from the `Authorization`/`HttpURLConnection` anchors alone the model
 recovered `a→ApiClient`, `b→getHttpResponse`, `c→apiKey`, `d→baseUrl`.
 
+**Also verified on genuinely R8-obfuscated DEX** (2026-10-06): built a 4-class sample
+with R8 (`tools/build_dataset.py`), decompiled, named with `llama3:8b`, re-assembled,
+validated — recompilability 1.0, semantic similarity 0.43, with strong recoveries like
+`a.a→SignatureGenerator`/`b()→generateHmac` (truth `CryptoUtil.sign`). See docs/EVAL.md.
+
 Installed tools: JADX 1.5.6 CLI (`%LOCALAPPDATA%\Programs\jadx\bin`, on PATH),
-Microsoft OpenJDK 21 (`javac`), Ollama with `llama3:8b` (default naming model) and
+Microsoft OpenJDK 21 (`javac`), Android SDK (`%LOCALAPPDATA%\Android\Sdk`: android.jar,
+R8 in build-tools, platform-tools), Ollama with `llama3:8b` (default naming model) and
 `nomic-embed-text` (similarity metric).
 
 Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not started
@@ -15,7 +21,7 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
 | Stage | Module | State | Notes |
 |---|---|---|---|
 | Phase 1 · Skeleton | `phase1_skeleton/jadx_runner.py` | 🟡 | Shells out to JADX; needs JADX on PATH. Untested against a real APK yet. |
-| Context · indexing | `context/ast_slicer.py` | 🟡 | Regex-based indexing works without deps; `javalang` backend path is stubbed to fall through. Call graph is an approximation (type-reference heuristic), not a true graph. |
+| Context · indexing | `context/ast_slicer.py` | 🟡 | Regex-based indexing works without deps; `javalang` backend path is stubbed to fall through. Call graph is an approximation. **Known bug (real-data):** the field regex also matches method-body locals (`Mac mac`, `Throwable th`), yielding false-positive renames — fix by extracting from javalang AST nodes. |
 | Context · SDK anchors | `context/sdk_anchors.py` | ✅ | Prefix + notable-name detection. |
 | Context · naming | `context/naming.py` | ✅ | R8 name heuristic. |
 | Phase 2 · prompt | `phase2_skin/prompt.py` | ✅ | Minimal sliced prompt. |
