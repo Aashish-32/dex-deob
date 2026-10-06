@@ -5,7 +5,8 @@
 # member survives into the DEX and appears in mapping.txt — we want a complete
 # ground truth, not a minimized app.
 
--keep public class com.example.app.Main {
+# Keep every app's entry point; R8 renames everything it transitively reaches.
+-keep class * {
     public static void main(java.lang.String[]);
 }
 
