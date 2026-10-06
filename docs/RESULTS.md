@@ -87,30 +87,30 @@ improve recovery over a naive prompt (B1)? Run with `tools/run_ablation.py`.
 | Setup | Context | Renames | Scored (n) | Semantic sim | Recompilability |
 |---|---|---|---|---|---|
 | B0 | Raw JADX (no renaming) | 0 | 0 | 0.00 | 1.0 (3/3) |
-| B1 | Naive LLM (class only) | 8 | 6 | 0.436 | 1.0 (3/3) |
-| B2 | + AST slicing | 8 | 6 | 0.436 | 1.0 (3/3) |
-| B3 | + SDK anchors (full) | 8 | 6 | 0.423 | 1.0 (3/3) |
+| B1 | Naive LLM (class only) | 8 | 6 | 0.44 | 1.0 (3/3) |
+| **B2** | **+ AST slicing (call sites)** | 8 | 6 | **0.53** | 1.0 (3/3) |
+| B3 | + SDK anchors (full) | 8 | 6 | 0.534 | 1.0 (3/3) |
 
-**Honest finding — no measurable benefit from slicing/anchors on this sample, and we
-understand why.** B1≈B2≈B3 (B3 marginally lower) because:
+**Finding — AST-guided context injection helps.** AST slicing (B2) lifts semantic
+similarity **+0.09 over the naive prompt** (0.44 → 0.53); SDK anchors (B3) add a small
+further gain (+0.004). This supports the project's core claim.
 
-1. **Classes are tiny and self-contained.** The whole class fits in the B1 prompt, and
-   its SDK anchors (`HttpURLConnection`, `Mac`, `MessageDigest`) already appear in that
-   class body — so B3's explicit anchor list is redundant here, and its extra tokens
-   slightly perturbed the output.
-2. **No app-level call graph.** The leaf classes have no app-class callers/callees, so
-   AST slicing (B2) adds nothing over B1.
-3. **Context surfaces signatures, not call sites.** The engine injects caller/callee
-   *signatures*, not the anchor-bearing *call-site code* (e.g. that `UserSession`'s
-   token is passed to `setRequestProperty("Authorization", ...)`), so an anchor-poor
-   class gets no cross-class signal regardless of B2/B3.
+The gain comes from **caller call-site injection**: the slicer surfaces the source lines
+where other classes use the target — e.g. for the anchor-poor data holder `UserSession`
+(obf `c`), `new c("alice", "s3cr3t-token")` and the fact its value flows into the crypto
+and HTTP classes. A naive per-class prompt (B1) cannot see this; it is exactly the
+cross-class signal the thesis predicts matters.
 
-**What this means for the evaluation.** The thesis — that AST-guided context injection
-helps — cannot be tested on tiny self-contained classes; it needs (a) classes large
-enough that a whole-file prompt is impractical, and (b) anchor-poor classes whose
-signal lives in their callers. Both are planned (bigger/real dataset; a context-engine
-change to include anchor-bearing call-site snippets). Reported here as-is rather than
-over-claiming on an unrepresentative sample.
+> **Note on the earlier null result.** A first ablation run showed B1≈B2≈B3 — because a
+> bug made the call graph miss **obfuscated (lowercase) class names** (`new c(...)`,
+> `import a.c;` were not recognised), so B2's slicing added nothing. After fixing the
+> call graph and adding caller-call-site injection, the expected B2 gain appears. Logged
+> for transparency.
+
+**Caveat.** This is still one small sample; the effect size should be re-measured on the
+larger dataset. SDK anchors show little gain *here* only because these classes already
+contain their own anchors in-body — their value should grow on anchor-poor classes in
+real code.
 
 ## Qualitative examples (llama3:8b, AST pipeline)
 
@@ -148,4 +148,10 @@ experiment,model,reassembler,recompilability,semantic_similarity,n_scored,naming
 2,qwen3:14b,ast,1.0,0.51,1,358
 2,qwen3:14b-nothink,ast,1.0,0.45,6,61
 2,gemma4:12b,ast,1.0,0.0,0,371
+3,llama3:8b,B0-raw,1.0,0.0,0,
+3,llama3:8b,B1-naive,1.0,0.44,6,
+3,llama3:8b,B2-slicing,1.0,0.53,6,
+3,llama3:8b,B3-anchors,1.0,0.534,6,
 ```
+
+(Experiment 3 reuses the `reassembler` column for the ablation setup label.)
