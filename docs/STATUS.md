@@ -21,7 +21,7 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
 | Phase 2 · prompt | `phase2_skin/prompt.py` | ✅ | Minimal sliced prompt. |
 | Phase 2 · schema | `phase2_skin/schema.py` | ✅ | Strict JSON parse + validation. |
 | Phase 2 · LLM | `phase2_skin/llm_client.py` | 🟡 | Ollama + echo backends; OpenAI not wired. Ollama path untested against a live server. |
-| Re-assembly | `reassembly/renamer.py` | 🟡 | Comment/string-aware rewrite (javalang token path verified). Renames the output file when its public class is renamed. **Global** rename, not scope-correct (see below). |
+| Re-assembly | `reassembly/renamer.py` | 🟡 | Comment/string-aware rewrite (javalang token path verified). Renames the output file when its public class is renamed. **Private** members are scoped per owning class; class + non-private members stay global (see below). |
 | Validation · compile | `validation/compiler.py` | 🟡 | Needs JDK. Per-file `javac`. |
 | Validation · metrics | `validation/metrics.py` | 🟡 | Cosine over embeddings; needs an embed model for real numbers. |
 | Dataset · mapping | `datasets/mapping.py` | ✅ | Parses R8 mapping.txt (original→obfuscated, inverted). |
@@ -29,10 +29,17 @@ Legend: ✅ working · 🟡 scaffolded (runs, needs hardening) · ⬜ not starte
 
 ## Known limitations / next refinements
 
-1. **Scope-correct renaming.** The re-assembler applies one global old→new map.
-   Two unrelated `a` fields in different classes would collide. Plan: key renames
-   by `(class, member)` and rewrite per file using the owning class, leaning on
-   `Identifier.qualifier` which already carries this.
+1. **Scope-correct renaming — partially done.** Private members are now scoped to
+   their owning class (keyed by `Identifier.qualifier`), so two unrelated private
+   `a` fields in different classes no longer collide. Classes and non-private
+   members stay on the global map, because a public/protected member can be called
+   from another class and a flat name map must change all call sites together.
+   **Remaining:** (a) a private member whose obfuscated name equals its own class
+   name is skipped (not renamed) to avoid corrupting the class token — a flat map
+   can't tell the two tokens apart; (b) cross-class renaming of public members is
+   still global, so two different public `b()` methods can be forced to one name.
+   Both need an **AST binding pass** that resolves each identifier token to its
+   declaration (javalang AST + a small symbol table), replacing the flat name map.
 2. **Call graph is heuristic.** `_callers`/`_callees` use type-name references,
    not resolved method invocations. Upgrade to a real graph via `javalang` or
    tree-sitter once parsing is validated on JADX output.

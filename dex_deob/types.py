@@ -30,6 +30,7 @@ class Identifier:
     kind: IdentifierKind
     name: str                 # obfuscated name as it appears in the skeleton, e.g. "a"
     qualifier: str = ""       # e.g. "com.x.NetworkManager" or "NetworkManager#b"
+    private: bool = False      # true for `private` members — safe to rename per-class
 
     @property
     def key(self) -> str:
