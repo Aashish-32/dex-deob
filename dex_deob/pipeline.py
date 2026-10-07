@@ -70,8 +70,19 @@ class Pipeline:
 
         # --- Re-assembly -------------------------------------------------
         self._log("[4/4] Re-assembly: applying renames ->", cfg.skin_dir)
-        n = Renamer(cfg.confidence_threshold).apply(skeleton, cfg.skin_dir, all_renames)
-        self._log(f"      wrote {n} files")
+        renamer = Renamer(cfg.confidence_threshold)
+        if cfg.verify_compile:
+            n, dropped = renamer.apply_verified(skeleton, cfg.skin_dir, all_renames, cfg.classpath, cfg.javac_bin)
+            self._log(f"      wrote {n} files; compiler check rolled back {len(dropped)} renames")
+            dropped_keys = {(r.identifier.qualifier, r.identifier.kind, r.identifier.name) for r in dropped}
+            for res in results:
+                res.renames = [r for r in res.renames
+                               if (r.identifier.qualifier, r.identifier.kind, r.identifier.name) not in dropped_keys]
+            self._dump_renames(results)
+            all_renames = [r for res in results for r in res.renames]
+        else:
+            n = renamer.apply(skeleton, cfg.skin_dir, all_renames)
+            self._log(f"      wrote {n} files")
 
         return all_renames
 

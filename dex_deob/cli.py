@@ -21,7 +21,7 @@ def _build_config(args: argparse.Namespace) -> Config:
         inject_sdk_anchors=not args.no_anchors,
         parser=args.parser,
     )
-    llm = LLMOptions(backend=args.backend, model=args.model, think=args.think)
+    llm = LLMOptions(backend=args.backend, model=args.model, think=args.think, num_ctx=args.num_ctx)
     if getattr(args, "api_base", None):
         llm.api_base = args.api_base
     return Config(
@@ -31,6 +31,8 @@ def _build_config(args: argparse.Namespace) -> Config:
         llm=llm,
         confidence_threshold=args.min_confidence,
         max_classes=args.max_classes,
+        classpath=getattr(args, "classpath", None),
+        verify_compile=getattr(args, "verify_compile", False),
         verbose=args.verbose,
     )
 
@@ -114,6 +116,8 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--out", default="out", help="output directory (default: out)")
     common.add_argument("--backend", default="ollama", choices=["ollama", "openai", "echo"])
     common.add_argument("--model", default="llama3:8b", help="LLM model id")
+    common.add_argument("--num-ctx", type=int, default=8192, dest="num_ctx",
+                        help="model context window in tokens (llama3: 8192; llama3.1:8b: use 24576)")
     common.add_argument("--api-base", dest="api_base", default=None,
                         help="OpenAI-compatible base URL (e.g. vLLM on Unity: http://localhost:8000/v1)")
     common.add_argument("--min-confidence", type=float, default=0.5, dest="min_confidence")
@@ -134,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", parents=[common], help="full pipeline: APK/JAR -> de-obfuscated Java")
     r.add_argument("input", help="path to .apk / .jar / .dex")
+    r.add_argument("--classpath", default=None,
+                   help="javac classpath for the app's libraries, e.g. 'android.jar;@libs.txt'")
+    r.add_argument("--verify-compile", action="store_true", dest="verify_compile",
+                   help="compiler safety net: roll back renames that break a file (needs --classpath)")
     r.set_defaults(func=cmd_run)
 
     s = sub.add_parser("slice", parents=[common], help="index decompiled Java and show slices/prompts")

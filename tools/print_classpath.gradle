@@ -1,0 +1,24 @@
+// Gradle init script: print the resolved compile classpath of an Android app
+// module as plain .jar paths (AARs resolved to their extracted classes.jar).
+//
+//   gradlew -q --no-configuration-cache -I <this file> :app:printReleaseClasspath
+//
+// Used to give javac the app's libraries when measuring recompilability — the
+// Java analogue of SK2Decompile providing the ground-truth headers to the C
+// compiler. The configuration is looked up when the task runs, because AGP only
+// creates variant configurations late in project evaluation.
+allprojects { p ->
+    p.tasks.register('printReleaseClasspath') {
+        doLast {
+            def cfg = p.configurations.findByName('releaseCompileClasspath')
+            if (cfg == null) { println 'NOCP: no releaseCompileClasspath in ' + p.path; return }
+            def view = cfg.incoming.artifactView {
+                lenient = true
+                attributes {
+                    attribute(Attribute.of('artifactType', String), 'android-classes-jar')
+                }
+            }
+            view.files.each { println 'CP:' + it.absolutePath }
+        }
+    }
+}

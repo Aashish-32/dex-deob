@@ -108,13 +108,19 @@ def recompilability_rate(
 ) -> tuple[float, int, int]:
     """Return (rate, n_compiling_after, n_compiling_before).
 
-    Counts how many files compile in each tree and reports the ratio, so renaming
-    a public class (which also renames its file) does not break the pairing. The
-    denominator is the number of files that compiled before renaming, so a rename
-    can never be rewarded for breaking a file. Per-file attribution of *which*
-    file broke is a planned refinement (see docs/STATUS.md).
+    Each tree is compiled in one javac run (see ``batch_compile``) with the given
+    classpath; a file "compiles" if javac reports no errors in it. Counts are
+    compared rather than paired by path, because renaming a public class renames
+    its file. The denominator is the number of files that compiled before
+    renaming, so a rename can never be rewarded for breaking a file.
+    ``classpath`` accepts ``@file`` entries (see ``resolve_classpath``).
     """
-    baseline_ok = _count_compiling(before_dir, classpath, javac_bin)
-    after_ok = _count_compiling(after_dir, classpath, javac_bin)
+    from .compiler import batch_compile, resolve_classpath
+
+    cp = resolve_classpath(classpath)
+    before_files, before_bad = batch_compile(before_dir, cp, javac_bin)
+    after_files, after_bad = batch_compile(after_dir, cp, javac_bin)
+    baseline_ok = len(before_files) - len(before_bad)
+    after_ok = len(after_files) - len(after_bad)
     rate = min(after_ok, baseline_ok) / baseline_ok if baseline_ok else 0.0
     return rate, after_ok, baseline_ok

@@ -69,6 +69,10 @@ def main() -> int:
                     help="name only the top-N classes (by obfuscated-identifier count); "
                          "the SAME classes are used for every setup so B1-B3 stay comparable")
     ap.add_argument("--no-recompile", action="store_true", help="skip the javac check (slow on big apps)")
+    ap.add_argument("--classpath", default=None,
+                    help="javac classpath for recompilability, e.g. 'android.jar;@libs.txt'")
+    ap.add_argument("--verify-compile", action="store_true",
+                    help="also report recompilability after the compiler safety net, and renames it drops")
     ap.add_argument("--setups", default="B0,B1,B2,B3",
                     help="comma-separated subset to run, e.g. B3 for a model-selection pilot")
     ap.add_argument("--repeats", type=int, default=1,
@@ -139,7 +143,8 @@ def main() -> int:
             if args.no_recompile:
                 rate, after_ok, before_ok = 0.0, 0, 0
             else:
-                rate, after_ok, before_ok = recompilability_rate(skeleton, skin, javac_bin=args.javac)
+                rate, after_ok, before_ok = recompilability_rate(
+                    skeleton, skin, classpath=args.classpath, javac_bin=args.javac)
 
             run = {
                 "setup": name, "repeat": rep, "description": DESC[name],
@@ -147,6 +152,14 @@ def main() -> int:
                 "semantic_similarity": round(sim, 4), "exact_match_rate": round(exact, 4),
                 "recompilability_rate": round(rate, 4), "files_compiling": f"{after_ok}/{before_ok}",
             }
+            if args.verify_compile and ctx is not None:
+                vskin = out / f"skin_{tag}_verified"
+                _, dropped = Renamer().apply_verified(skeleton, vskin, renames, args.classpath, args.javac)
+                vrate, vafter, vbefore = recompilability_rate(
+                    skeleton, vskin, classpath=args.classpath, javac_bin=args.javac)
+                run.update({"verified_recompilability": round(vrate, 4),
+                            "verified_files_compiling": f"{vafter}/{vbefore}",
+                            "renames_dropped_by_verify": len(dropped)})
             runs.append(run)
             print(f"[ablation] {tag}: {run}", flush=True)
 

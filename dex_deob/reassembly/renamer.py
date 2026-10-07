@@ -32,62 +32,74 @@ class Renamer:
         self.confidence_threshold = confidence_threshold
 
     def _project_model(self, renames: list[Rename], src_dir: Path):
-        """Build the inputs the AST renamer needs, plus a flat fallback map.
+        """Build the inputs the AST renamer needs.
 
-        Returns (class_map, method_maps, field_maps, simple_to_fqn, flat_map):
-          * class_map      {old simple class name -> new}
+        Returns (class_renames, method_maps, field_maps, known_fqns):
+          * class_renames  {class fqn -> new simple name}
           * method_maps    {class fqn -> {old method -> new}}
           * field_maps     {class fqn -> {old field  -> new}}
-          * simple_to_fqn  {simple class name -> fqn} for unambiguous classes
-          * flat_map       {old name -> new} used only when a file won't parse
+          * known_fqns     every top-level class fqn on disk
 
-        Highest-confidence proposal wins on any name clash within a bucket.
+        Everything is keyed by fully-qualified name: R8 reuses short names like
+        `a` in every package, so a simple-name key would rename unrelated classes
+        together. Collisions are resolved by dropping the lower-confidence rename
+        (the identifier keeps its obfuscated name rather than clashing):
+          * two classes in one package given the same new name, or a new name
+            equal to an existing class there;
+          * two fields, or two methods, of one class given the same new name.
         """
-        class_best: dict[str, tuple[str, float]] = {}
-        method_best: dict[str, dict[str, tuple[str, float]]] = {}
-        field_best: dict[str, dict[str, tuple[str, float]]] = {}
-        flat_best: dict[str, tuple[str, float]] = {}
-
         def consider(table: dict[str, tuple[str, float]], key: str, new: str, conf: float) -> None:
             if key not in table or conf > table[key][1]:
                 table[key] = (new, conf)
 
-        known_fqns: set[str] = set()
+        class_best: dict[str, tuple[str, float]] = {}
+        method_best: dict[str, dict[str, tuple[str, float]]] = {}
+        field_best: dict[str, dict[str, tuple[str, float]]] = {}
         for r in renames:
-            if r.confidence < self.confidence_threshold:
-                continue
             ident = r.identifier
-            consider(flat_best, ident.name, r.new_name, r.confidence)
-            if ident.qualifier:
-                known_fqns.add(ident.qualifier)
+            if r.confidence < self.confidence_threshold or not ident.qualifier:
+                continue
             if ident.kind is IdentifierKind.CLASS:
-                consider(class_best, ident.name, r.new_name, r.confidence)
-            elif ident.kind is IdentifierKind.METHOD and ident.qualifier:
+                consider(class_best, ident.qualifier, r.new_name, r.confidence)
+            elif ident.kind is IdentifierKind.METHOD:
                 consider(method_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
-            elif ident.kind is IdentifierKind.FIELD and ident.qualifier:
+            elif ident.kind is IdentifierKind.FIELD:
                 consider(field_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
 
-        # Add fqns of every class on disk so receiver types resolve even for
-        # classes that were not themselves renamed.
+        known_fqns: set[str] = set()
         for java in Path(src_dir).rglob("*.java"):
             fqn = _file_fqn(java.read_text(encoding="utf-8", errors="replace"))
             if fqn:
                 known_fqns.add(fqn)
 
-        # simple -> fqn, dropping any simple name that maps to more than one class.
-        simple_counts: dict[str, set[str]] = {}
+        # Class-name collisions within a package (highest confidence wins).
+        taken: dict[str, set[str]] = {}
         for fqn in known_fqns:
-            simple_counts.setdefault(fqn.rsplit(".", 1)[-1], set()).add(fqn)
-        simple_to_fqn = {s: next(iter(fqns)) for s, fqns in simple_counts.items() if len(fqns) == 1}
+            pkg, _, simple = fqn.rpartition(".")
+            if fqn not in class_best:
+                taken.setdefault(pkg, set()).add(simple)    # names that stay as they are
+        class_renames: dict[str, str] = {}
+        for fqn, (new, _) in sorted(class_best.items(), key=lambda kv: -kv[1][1]):
+            pkg = fqn.rpartition(".")[0]
+            if new in taken.setdefault(pkg, set()):
+                continue
+            taken[pkg].add(new)
+            class_renames[fqn] = new
 
-        unwrap = lambda tbl: {k: {o: n for o, (n, _) in d.items()} for k, d in tbl.items()}
-        return (
-            {o: n for o, (n, _) in class_best.items()},
-            unwrap(method_best),
-            unwrap(field_best),
-            simple_to_fqn,
-            {o: n for o, (n, _) in flat_best.items()},
-        )
+        def dedupe(table: dict[str, dict[str, tuple[str, float]]]) -> dict[str, dict[str, str]]:
+            out: dict[str, dict[str, str]] = {}
+            for cls, members in table.items():
+                used: set[str] = set()
+                keep: dict[str, str] = {}
+                for old, (new, _) in sorted(members.items(), key=lambda kv: -kv[1][1]):
+                    if new in used:
+                        continue
+                    used.add(new)
+                    keep[old] = new
+                out[cls] = keep
+            return out
+
+        return class_renames, dedupe(method_best), dedupe(field_best), known_fqns
 
     # ----- single source --------------------------------------------------
     def rewrite_source(self, source: str, mapping: dict[str, str]) -> str:
@@ -147,28 +159,92 @@ class Renamer:
         """Copy ``src_dir`` to ``dst_dir`` with renames applied. Returns the
         number of files written."""
         src_dir, dst_dir = Path(src_dir), Path(dst_dir)
-        class_map, method_maps, field_maps, simple_to_fqn, flat_map = self._project_model(renames, src_dir)
+        class_renames, method_maps, field_maps, known_fqns = self._project_model(renames, src_dir)
         count = 0
         for java in src_dir.rglob("*.java"):
             rel = java.relative_to(src_dir)
             source = java.read_text(encoding="utf-8", errors="replace")
 
-            # Primary: scope-aware AST rename. Falls back to the flat rewrite only
-            # when the file cannot be parsed.
-            new_source = rewrite_ast(source, class_map, method_maps, field_maps, simple_to_fqn)
+            # Primary: scope-aware AST rename. Falls back to a flat rewrite only
+            # when the file cannot be parsed - and even then names are resolved
+            # per file (own package + imports, own members), never globally.
+            new_source = rewrite_ast(source, class_renames, method_maps, field_maps, known_fqns)
             if new_source is None:
-                new_source = self.rewrite_source(source, flat_map)
+                new_source = self.rewrite_source(
+                    source, _fallback_map(source, class_renames, method_maps, field_maps, known_fqns))
 
             # Java requires a public top-level class to live in a file of the
             # same name, so if we renamed it, rename the file too — otherwise
             # the output cannot compile and the re-compilability metric is wrong.
-            rel = _retarget_filename(rel, source, class_map)
+            rel = _retarget_filename(rel, source, class_renames)
 
             target = dst_dir / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(new_source, encoding="utf-8")
             count += 1
         return count
+
+    def apply_verified(
+        self,
+        src_dir: Path,
+        dst_dir: Path,
+        renames: list[Rename],
+        classpath: str | None,
+        javac_bin: str = "javac",
+        max_rounds: int = 4,
+    ) -> tuple[int, list[Rename]]:
+        """``apply``, then use the compiler as a safety net.
+
+        Compiles the original and renamed trees (same classpath). For every file
+        that compiled before but not after, the renames of the class it defines
+        are rolled back and everything is re-applied; repeat until no file
+        regresses or ``max_rounds`` is hit. Catches breakage no static check
+        sees, e.g. a new method name colliding with an inherited framework method.
+        Returns ``(files_written, dropped_renames)``.
+        """
+        import shutil
+
+        from ..validation.compiler import batch_compile, resolve_classpath
+
+        src_dir, dst_dir = Path(src_dir), Path(dst_dir)
+        cp = resolve_classpath(classpath)
+        files, bad = batch_compile(src_dir, cp, javac_bin)
+        ok_before = {_file_fqn(f.read_text(encoding="utf-8", errors="replace")) for f in files if f not in bad}
+
+        active = list(renames)
+        dropped: list[Rename] = []
+        count = 0
+        for _ in range(max_rounds):
+            if dst_dir.exists():
+                shutil.rmtree(dst_dir)
+            count = self.apply(src_dir, dst_dir, active)
+            after_files, after_bad = batch_compile(dst_dir, cp, javac_bin)
+            # Map broken output files back to the ORIGINAL class they came from.
+            renamed_to_orig = {self._renamed_fqn(o, active): o for o in ok_before}
+            regressed = set()
+            for f in after_bad:
+                fqn = _file_fqn(f.read_text(encoding="utf-8", errors="replace"))
+                orig = renamed_to_orig.get(fqn)
+                if orig:
+                    regressed.add(orig)
+            if not regressed:
+                break
+            keep = []
+            for r in active:
+                (dropped if r.identifier.qualifier in regressed else keep).append(r)
+            if len(keep) == len(active):
+                break                           # nothing left to roll back
+            active = keep
+        return count, dropped
+
+    @staticmethod
+    def _renamed_fqn(orig_fqn: str, renames: list[Rename]) -> str:
+        """Where class ``orig_fqn`` ends up after ``renames`` (same package)."""
+        for r in renames:
+            if r.identifier.kind is IdentifierKind.CLASS and r.identifier.qualifier == orig_fqn:
+                pkg = orig_fqn.rpartition(".")[0]
+                return f"{pkg}.{r.new_name}" if pkg else r.new_name
+        return orig_fqn
 
 
 def _ident_len_at(text: str, col: int) -> int:
@@ -197,13 +273,35 @@ def _file_fqn(source: str) -> str:
     return f"{pkg.group(1)}.{cls.group(1)}" if pkg else cls.group(1)
 
 
-def _retarget_filename(rel: Path, source: str, mapping: dict[str, str]) -> Path:
+def _retarget_filename(rel: Path, source: str, class_renames: dict[str, str]) -> Path:
     """If ``source``'s public top-level type was renamed, return ``rel`` with the
     filename updated to match; otherwise return ``rel`` unchanged."""
     m = _PUBLIC_TYPE_RE.search(source)
-    if m and m.group(1) in mapping:
-        return rel.with_name(mapping[m.group(1)] + rel.suffix)
+    if m:
+        pkg = _PKG_RE.search(source)
+        fqn = f"{pkg.group(1)}.{m.group(1)}" if pkg else m.group(1)
+        if fqn in class_renames:
+            return rel.with_name(class_renames[fqn] + rel.suffix)
     return rel
+
+
+_IMPORT_RE = re.compile(r"^\s*import\s+([\w.$]+)\s*;", re.MULTILINE)
+
+
+def _fallback_map(source: str, class_renames, method_maps, field_maps, known_fqns) -> dict[str, str]:
+    """Flat name map for a file the AST renamer can't parse, built from what this
+    file can actually see: classes in its package or imported by it, and the
+    members of the class it defines. Class names take precedence over members."""
+    from .ast_renamer import visible_classes
+
+    pkg_m = _PKG_RE.search(source)
+    visible = visible_classes(pkg_m.group(1) if pkg_m else "", _IMPORT_RE.findall(source), known_fqns)
+    own = _file_fqn(source)
+    flat: dict[str, str] = {}
+    flat.update(field_maps.get(own, {}))
+    flat.update(method_maps.get(own, {}))
+    flat.update({s: class_renames[f] for s, f in visible.items() if f in class_renames})
+    return flat
 
 
 def apply_renames(src_dir: Path, dst_dir: Path, renames: list[Rename], confidence_threshold: float = 0.5) -> int:
