@@ -27,6 +27,11 @@ is the story behind them.
 | 11 | Real app ground truth | App's real names never obfuscated; JADX renames; leaks | Obfuscate compiled classes under our rules; leak stripping |
 | 12 | Unity GPU | Container couldn't see `/work`; port ignored | `-B /work`, `APPTAINERENV_*` |
 | 13 | Scoring audit | Parser read 547 of 4,469 mapping lines; methods unscored | Robust parser, per-identifier scoring, synthetic names excluded |
+| 14 | Parser choice | javalang rejected 24/310 real files (Kotlin-mangled names) | tree-sitter for extraction: 100% vs 96.3% precision |
+| 15 | Context window + bigger GPU | 1 in 5 real classes overflowed llama3's 8k window | llama3.1:8b @ 24k on a URI L40S: +0.066 similarity |
+| 16 | Real recompilability | Recompile check ran with no libraries (10/310 compiled) | App's 83 library jars on the classpath (SK²Decompile's "headers") |
+| 17 | Renamer on real code | Class renames keyed by simple name; `a` exists in every package | Fully-qualified resolution, collision guard, compiler safety net |
+| 18 | Compile-check audit | javac silently stopped type-checking; numbers inflated | Two-pass compile; planted-error probe test |
 
 ---
 
@@ -249,26 +254,122 @@ one `(predicted, truth)` pair per identifier, compiler-generated truths (`$stabl
 **Impact.** Every similarity value recorded before this commit (§2–§8) needs
 re-scoring; recompilability and qualitative findings are unaffected.
 
+## 14. Parser choice: tree-sitter for extraction — `fb63fb8`
+
+**Roadblock.** javalang (strict, Java 8) failed on 24 of 310 real decompiled files, and
+those fell back to regex. Cause: with renaming disabled, JADX keeps Kotlin's *mangled*
+names (`TextKt.Text--4IGK_g`), which aren't legal Java.
+
+**Fix.** tree-sitter is error-tolerant: the bad span becomes an `ERROR` node and the
+rest of the file still parses. A/B on the real app: members extracted that really exist
+in R8's mapping — tree-sitter **1,035/1,035 (100%)** vs javalang+regex **1,031/1,071
+(96.3%, 40 false positives)**, and faster. Tree-sitter became the default for
+extraction; the renamer stayed on javalang (see §17 — it didn't need replacing).
+
+## 15. Context window and a bigger GPU — `903bdc2`, `d4d0db3`
+
+**Finding.** Ollama's default 4,096-token context, then llama3's own 8,192-token limit,
+silently cut the *start* of long prompts — the class source. 5 of the 25 largest real
+classes (up to ~20k tokens) overflowed in every setup.
+
+**Change.** Long-context model `llama3.1:8b` (128k) with a 24k window, on a 48 GB
+**L40S**. Unity's shared `gpu` queue left the job pending; the URI-only **`uri-gpu`**
+partition started it immediately.
+
+| Model | Window | Similarity | Exact match |
+|---|---|---|---|
+| llama3:8b | 8k | 0.683 | 29.2% |
+| llama3.1:8b | 24k | **0.749** | **38.2%** |
+
+(Single B3 pilots, same 25 classes, `eval-v1`. Final numbers use repeats.)
+
+**Lesson.** A context window is a hard model property, not a cost setting; overflow is
+silent and drops exactly the code you most need.
+
+## 16. Recompilability with the app's libraries — `4d42f48`
+
+**Roadblock.** Each decompiled file was compiled alone with no classpath, so only 10 of
+310 compiled and "recompilability 1.0" meant nothing.
+
+**Fix.** Like SK²Decompile, which *"provide[s] the compiler with the header of the
+ground-truth IR"*, give javac the context: `android.jar` + the app's **83 library jars**
+(resolved by `tools/print_classpath.gradle`, AARs unpacked to `classes.jar`), and compile
+the whole tree in one run so files see their sibling classes.
+
+## 17. The renamer on real code — `4d42f48`
+
+With a meaningful compile check, renaming broke files. `tools/compile_diff.py` showed why:
+
+1. **Class renames keyed by simple name.** R8 reuses `a`, `b`, `c` in *every* package;
+   renaming one `a` renamed all of them — an unrelated annotation became `TaskEntity`,
+   two classes both became `ComposeHelper` and one file overwrote the other.
+   **Fix:** key by fully-qualified name; resolve each simple name per file through its
+   package and imports, as javac does.
+2. **Fully-qualified references** (`com.example…todoapp.a.d`) weren't rewritten.
+3. **Name collisions** — two classes in a package, or two members in a class, given the
+   same name. **Fix:** keep the higher-confidence rename, drop the other.
+4. **Clash with an inherited method** (`private void getApplication()` vs Android's
+   `Activity.getApplication()`). **Fix:** a compiler safety net — compile after renaming
+   and roll back the renames of any class whose file regressed (`--verify-compile`).
+
+## 18. Auditing the compile check itself — `685b3d5`
+
+**Symptom.** After §16–17 the numbers looked perfect: 162/310 compiled before renaming,
+162/162 after. Too good to trust, so we **planted deliberate type errors** in "compiling"
+files at the start, middle and end of the list. Only the first was detected.
+
+**Cause.** Some decompiled files have *syntax* errors (the mangled names). Forcing javac
+to keep type-checking past errors made it abort internally on those (exit status 4), and
+every file it hadn't reached counted as "compiling". Without the flag it stops after
+parsing and type-checks nothing.
+
+**Fix.** Two passes: find syntax-error files first (they count as failing), then
+type-check the rest. Abort is now an error, not a silent pass. Probe test: 4/4 planted
+errors detected, nothing else changes.
+
+**Corrected real-app recompilability** (same 326 renames, 83 libraries on the classpath):
+
+| Re-assembler | Still compiling | Rate |
+|---|---|---|
+| Original (simple-name keys) | 42 / 59 | 71.2% |
+| Fixed (FQN keys, collision guard) | 58 / 59 | **98.3%** |
+| Fixed + compiler safety net | 59 / 59 | **100%** (9 of 326 renames rolled back) |
+
+The honest baseline is **59 of 310** decompiled files compiling at all; the other 251
+fail before any renaming (decompiled Kotlin isn't always valid Java), which is exactly
+why the metric counts only files that compiled before.
+
+**Lesson.** Validate the measuring instrument, not just the system: a plausible
+perfect score was an artifact of the compiler giving up silently.
+
+**Code freeze.** `eval-v1` (naming path) and `eval-v2` (everything) are git tags; all
+final results come from `eval-v2`.
+
 ---
 
 ## Where things stand
 
-**Headline real-app result** (TODO app, 25 classes, llama3:8b, full pipeline):
-semantic similarity **0.689**, exact match **31.5%**, over 203 human-named
-identifiers. Examples: `filterTasks` and `taskRepository` exact;
-`TasksViewModel → TaskViewModel`; `LocalTask → TaskEntity`.
+**Real-app results so far** (TODO app, 25 most identifier-rich classes):
+- Naming: `llama3.1:8b` @ 24k — similarity **0.749**, exact match **38.2%** (single
+  pilot); `qwen2.5-coder:32b` pilot pending. Examples: `filterTasks`,
+  `taskRepository` exact; `TasksViewModel → TaskViewModel`; `LocalTask → TaskEntity`.
+- Recompilability: **98.3%** raw, **100%** with the compiler safety net.
+- B0–B3 (single run, llama3:8b @ 8k): B1 0.710, B2 0.685, B3 0.685 — but B3 helped
+  anchor-poor classes (+5 pts exact) and hurt anchor-rich ones (−4 pts), which were
+  also the truncated ones (§15).
 
-**In progress / next**
-- B0–B3 ablation on the real app (running on the Unity GPU).
-- Re-score the synthetic experiments with the fixed scorer and rewrite RESULTS.md.
+**Next**
+- Final runs from `eval-v2`: B0–B3 × 3 repeats with the best model, real app + synthetic apps.
+- Rewrite RESULTS.md around the corrected numbers.
 - Quantify how much field exact-match comes from `toString()` string literals.
-- Cancel the Unity job when done (`ssh unity "scancel -n dexdeob-ollama"`).
+- Cancel the Unity job when done (`ssh unity "scancel -n dexdeob-big"`).
 
 ## Lessons for the presentation
 
-1. **Validate the ground truth before trusting a number.** Three times a plausible
-   score turned out to measure the wrong thing (unobfuscated names, misaligned
-   mapping, half-parsed mapping).
+1. **Validate the ground truth — and the instrument — before trusting a number.**
+   Four times a plausible score measured the wrong thing: unobfuscated names, a
+   misaligned mapping, a half-parsed mapping, and a compiler that silently stopped
+   checking (caught only by planting deliberate errors).
 2. **Leakage is subtle.** Decompilers and compilers re-insert original names through
    metadata; an evaluation must actively strip it.
 3. **Small samples lie.** Run-to-run variance exceeded the effect we hoped to show;
