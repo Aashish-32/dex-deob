@@ -7,11 +7,18 @@
 // Java analogue of SK2Decompile providing the ground-truth headers to the C
 // compiler. The configuration is looked up when the task runs, because AGP only
 // creates variant configurations late in project evaluation.
+// For apps with product flavors pass the variant configuration name, e.g.
+//   -PcpConfig=flavorDefaultReleaseCompileClasspath
 allprojects { p ->
     p.tasks.register('printReleaseClasspath') {
         doLast {
-            def cfg = p.configurations.findByName('releaseCompileClasspath')
-            if (cfg == null) { println 'NOCP: no releaseCompileClasspath in ' + p.path; return }
+            def name = p.findProperty('cpConfig') ?: 'releaseCompileClasspath'
+            def cfg = p.configurations.findByName(name)
+            if (cfg == null) {
+                println 'NOCP: no ' + name + ' in ' + p.path + '; candidates: ' +
+                    p.configurations.names.findAll { it.endsWith('ReleaseCompileClasspath') }
+                return
+            }
             def view = cfg.incoming.artifactView {
                 lenient = true
                 attributes {
