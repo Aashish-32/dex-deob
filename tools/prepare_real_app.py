@@ -62,6 +62,16 @@ def class_dirs(app: Path, module: str, variant: str) -> list[Path]:
     return found
 
 
+def r_jars(app: Path, module: str, variant: str) -> list[Path]:
+    """The generated R.jar (resource IDs) for `variant`. Decompiled code references
+    R.string.x etc.; R is never obfuscated, so it belongs on the compile
+    classpath like a library. Older AGP: compile_and_runtime_not_namespaced_r_class_jar,
+    newer AGP: compile_r_class_jar."""
+    b = app / module / "build" / "intermediates"
+    return sorted({p for pat in ("compile_and_runtime_not_namespaced_r_class_jar", "compile_r_class_jar")
+                   for p in b.glob(f"{pat}/{variant}/**/R.jar")})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--app", required=True, help="cloned app repository")
@@ -89,6 +99,7 @@ def main() -> int:
     cp = gradle(app, "-q", "--no-configuration-cache", "-I", str(ROOT / "tools" / "print_classpath.gradle"),
                 f"-PcpConfig={variant}CompileClasspath", f":{args.module}:printReleaseClasspath", capture=True)
     jars = [l[3:] for l in cp.stdout.splitlines() if l.startswith("CP:")]
+    jars += [str(p) for p in r_jars(app, args.module, variant)]
     out.mkdir(parents=True, exist_ok=True)
     (out.parent / f"{out.name}_libs.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
     print(f"library jars: {len(jars)}  -> {out.parent / f'{out.name}_libs.txt'}")
