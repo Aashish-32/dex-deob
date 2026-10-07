@@ -109,7 +109,7 @@ stays structured.
 
 ```bash
 #!/bin/bash
-#SBATCH -p gpu -t 08:00:00 --gpus=1 --constraint=a100 --mem=48G -c 8 -o ollama-%j.out
+#SBATCH -p uri-gpu,gpu -t 08:00:00 --gpus=1 --constraint=a100 --mem=48G -c 8 -o ollama-%j.out
 module load conda/latest
 echo "NODE: $SLURMD_NODENAME"
 export OLLAMA_HOST=0.0.0.0:11434

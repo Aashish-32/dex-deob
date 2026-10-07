@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH -J dexdeob-ollama
-#SBATCH -p gpu
+#SBATCH -p uri-gpu,gpu
 #SBATCH -A pi_csc592_uri_edu
 #SBATCH --gpus=1
 #SBATCH --constraint=a100|l40s|v100|rtx_8000|2080_ti|1080_ti|titan_x
@@ -12,6 +12,8 @@
 # Ollama server on a Unity GPU node for the dex_deob pipeline (Phase 2).
 # Runs the official container via Apptainer: no installs, no root.
 # Copy to Unity (e.g. ~/dex_deob_unity/) and submit with: sbatch ollama_gpu.sbatch
+# Partition: uri-gpu (URI-owned A100/H100/L40S, uri_edu group only - starts far
+# sooner than the shared gpu queue) with gpu as fallback.
 # llama3:8b needs ~6 GB VRAM, so any listed GPU works. For 30B+ models or long
 # context windows, override at submit time: sbatch --constraint="l40s|a100|h100" --mem=64G
 
