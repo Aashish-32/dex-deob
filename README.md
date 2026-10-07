@@ -65,8 +65,13 @@ python -m pip install -r requirements.txt
 ```
 
 External tools are discovered on `PATH`, or pointed to explicitly via config /
-environment variables (`JADX_BIN`, `JAVAC_BIN`, `OLLAMA_HOST`). See
+environment variables (`JADX_BIN`, `JAVAC_BIN`, `OLLAMA_HOST`, `OPENAI_BASE_URL`). See
 [docs/SETUP.md](docs/SETUP.md).
+
+**LLM backends:** `--backend ollama` (local, default), `--backend openai`
+(`--api-base` → any OpenAI-compatible server, e.g. vLLM on an HPC node — see
+[docs/UNITY.md](docs/UNITY.md)), or `--backend echo` (offline stub). Disable a
+reasoning model's thinking with `--no-think`.
 
 ## Quick start
 

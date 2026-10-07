@@ -27,6 +27,9 @@ class LLMOptions:
     backend: str = "ollama"         # "ollama" | "openai" | "echo" (offline stub)
     model: str = "llama3:8b"
     host: str = field(default_factory=lambda: os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
+    # OpenAI-compatible base URL (vLLM on Unity, or api.openai.com). Point this at
+    # a tunnelled vLLM endpoint, e.g. http://localhost:8000/v1
+    api_base: str = field(default_factory=lambda: os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"))
     api_key: str | None = field(default_factory=lambda: os.environ.get("OPENAI_API_KEY"))
     temperature: float = 0.0        # deterministic naming by default
     timeout_s: int = 120
