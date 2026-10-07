@@ -44,6 +44,58 @@ _FIELD_DECL_RE = re.compile(
 )
 
 
+_LEAKY_ANNOTATION_RE = re.compile(
+    r"@(?:[\w.]+\.)?(?:DebugMetadata|SourceDebugExtension"
+    r"|AggregatedRoot|AggregatedDeps|OriginatingElement|ComponentTreeDeps|ProcessedRootSentinel"
+    r"|QualifierMetadata|ScopeMetadata)\s*\("
+)
+# Compose compiler tracing/source-info calls embed "Original.kt:line" strings.
+# Compose's own consumer R8 rules strip these calls in release builds.
+_COMPOSE_TRACE_RE = re.compile(
+    r"^[ \t]*(?:[\w.]+\.)?ComposerKt\.(?:traceEventStart|sourceInformation\w*)\(.*\);[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def strip_name_leaking_annotations(source: str) -> str:
+    """Remove annotations that spell out ORIGINAL names but aren't program logic.
+
+    * Kotlin @DebugMetadata / @SourceDebugExtension: coroutine/inline debug info
+      that survives R8 and names the original class, method, and source file.
+    * Hilt aggregation annotations (@AggregatedRoot, @AggregatedDeps, ...):
+      compile-time metadata with full original class names; a normal shrinking
+      release build deletes them.
+
+    String literals in real code (e.g. a data class's toString) are left alone —
+    they are in every production APK. Scanning to the matching ')' while skipping
+    string literals handles the nested arrays and quoted names inside.
+    """
+    out: list[str] = []
+    pos = 0
+    for m in _LEAKY_ANNOTATION_RE.finditer(source):
+        if m.start() < pos:
+            continue
+        i, depth, in_str = m.end(), 1, False
+        while i < len(source) and depth:
+            ch = source[i]
+            if in_str:
+                if ch == "\\":
+                    i += 1
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            i += 1
+        out.append(source[pos:m.start()])
+        pos = i
+    out.append(source[pos:])
+    return _COMPOSE_TRACE_RE.sub("", "".join(out))
+
+
 class ClassInfo:
     """Parsed facts about one decompiled class."""
 
@@ -80,6 +132,8 @@ class AstSlicer:
         return self
 
     def _index_source(self, path: Path, source: str) -> None:
+        if self.opts.strip_debug_metadata:
+            source = strip_name_leaking_annotations(source)
         pkg_m = _PACKAGE_RE.search(source)
         pkg = pkg_m.group(1) if pkg_m else ""
         for simple in self._top_level_classes(source):

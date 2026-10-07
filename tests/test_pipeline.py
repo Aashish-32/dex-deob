@@ -189,6 +189,21 @@ def test_public_members_stay_global(tmp_path):
     assert "x.fetch();" in (dst / "com" / "example" / "c.java").read_text(encoding="utf-8")
 
 
+def test_debug_metadata_is_stripped_from_model_input():
+    from dex_deob.context.ast_slicer import strip_name_leaking_annotations
+
+    src = (
+        'package a;\n'
+        '@DebugMetadata(c = "com.x.DefaultTaskRepository", f = "Repo.kt", '
+        'l = {12, 13}, m = "refresh(x)", n = {}, s = {})\n'
+        'final class b { void c() {} }\n'
+    )
+    out = strip_name_leaking_annotations(src)
+    assert "DefaultTaskRepository" not in out
+    assert "refresh" not in out
+    assert "final class b { void c() {} }" in out   # code itself untouched
+
+
 def test_mapping_parse():
     m = parse_mapping(SAMPLES.parent / "mapping.txt")
     assert m.original_class("com.example.a") == "com.example.NetworkManager"
