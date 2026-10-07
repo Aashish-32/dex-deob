@@ -24,6 +24,10 @@ class ContextOptions:
     # files are R8-merged library/Compose residue (seen: an 11.5 MB file), not app
     # classes worth naming — and they make the extraction regexes backtrack badly.
     max_file_bytes: int = 80_000
+    # Remove Kotlin @DebugMetadata / @SourceDebugExtension from what the model
+    # sees. R8 leaves them in place and they spell out ORIGINAL class/method
+    # names, which would let the model copy the answer instead of inferring it.
+    strip_debug_metadata: bool = True
 
 
 @dataclass
