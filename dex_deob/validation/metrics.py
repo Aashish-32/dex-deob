@@ -35,26 +35,69 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 def semantic_similarity(
     client: LLMClient,
-    predicted_to_truth: dict[str, str],
+    pairs: "list[tuple[str, str]] | dict[str, str]",
 ) -> float:
     """Mean cosine similarity between predicted names and ground-truth names.
 
-    ``predicted_to_truth`` maps each recovered name to the real name from R8's
-    mapping.txt. Returns 0.0 for an empty set.
+    ``pairs`` is one ``(predicted, truth)`` per scored identifier, truth taken
+    from R8's mapping.txt. (A dict keyed by predicted name is still accepted, but
+    it collapses identifiers that were given the same predicted name — prefer
+    the list.) Returns 0.0 for an empty set. Embeddings are cached per name.
     """
-    if not predicted_to_truth:
+    items = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
+    if not items:
         return 0.0
+    cache: dict[str, list[float]] = {}
+
+    def emb(name: str) -> list[float]:
+        if name not in cache:
+            cache[name] = client.embed(name)
+        return cache[name]
+
     sims: list[float] = []
-    for predicted, truth in predicted_to_truth.items():
+    for predicted, truth in items:
         if predicted == truth:
             sims.append(1.0)
             continue
-        sims.append(_cosine(client.embed(predicted), client.embed(truth)))
+        sims.append(_cosine(emb(predicted), emb(truth)))
     return sum(sims) / len(sims)
 
 
 def _count_compiling(root: Path, classpath: str | None, javac_bin: str) -> int:
     return sum(1 for f in Path(root).rglob("*.java") if compile_check(f, classpath, javac_bin).ok)
+
+
+def is_compiler_generated(name: str) -> bool:
+    """True for names no human wrote: Kotlin/Compose synthetics (`$stable`,
+    `copy$default`, `access$get`), inner-class names (`Outer$1`), lambdas."""
+    return "$" in name or name.startswith("lambda-") or name.startswith("<")
+
+
+def ground_truth_pairs(entries, mapping, *, include_synthetic: bool = False):
+    """Resolve each proposed rename against R8's mapping.
+
+    ``entries`` yields ``(obfuscated_class_fqn, kind, old_name, new_name)``.
+    Returns ``(pairs, n_without_truth, n_synthetic)``: ``pairs`` holds one
+    ``(predicted, true_simple_name)`` per identifier with a human-written true
+    name. Compiler-generated truths are excluded unless ``include_synthetic`` —
+    there is no meaningful name to recover for them.
+    """
+    pairs: list[tuple[str, str]] = []
+    missing = synthetic = 0
+    for fqn, kind, old, new in entries:
+        if kind == "class":
+            truth = mapping.original_class(fqn)
+        else:
+            truth = mapping.original_member(fqn, old, kind if kind in ("field", "method") else None)
+        if not truth:
+            missing += 1
+            continue
+        simple = truth.rsplit(".", 1)[-1]
+        if not include_synthetic and is_compiler_generated(simple):
+            synthetic += 1
+            continue
+        pairs.append((new, simple))
+    return pairs, missing, synthetic
 
 
 def recompilability_rate(

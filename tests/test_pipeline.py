@@ -204,6 +204,30 @@ def test_debug_metadata_is_stripped_from_model_input():
     assert "final class b { void c() {} }" in out   # code itself untouched
 
 
+def test_mapping_parse_real_r8_formats(tmp_path):
+    # Formats real R8 output uses, which an earlier parser silently skipped:
+    # line-numbered methods, Kotlin names with '-', inline frames, and a field
+    # and a method sharing one obfuscated name.
+    p = tmp_path / "mapping.txt"
+    p.write_text(
+        "com.x.TaskRepo -> a.v:\n"
+        "    java.lang.String title -> a\n"
+        "    0:5:java.lang.String refresh(java.lang.String):21:22 -> a\n"
+        "    6:9:java.lang.String refresh(java.lang.String):23:23 -> a\n"
+        "    1:3:void com.x.Util.helper():10:12 -> b\n"
+        "    1:3:void save():40 -> b\n"
+        "    kotlin.jvm.functions.Function2 lambda-1 -> c\n"
+        "com.x.Task-IA -> a.w:\n",
+        encoding="utf-8",
+    )
+    m = parse_mapping(p)
+    assert m.original_member("a.v", "a", "field") == "title"
+    assert m.original_member("a.v", "a", "method") == "refresh"
+    assert m.original_member("a.v", "b", "method") == "save"       # inline frame skipped
+    assert m.original_member("a.v", "c") == "lambda-1"
+    assert m.original_class("a.w") == "com.x.Task-IA"
+
+
 def test_mapping_parse():
     m = parse_mapping(SAMPLES.parent / "mapping.txt")
     assert m.original_class("com.example.a") == "com.example.NetworkManager"
