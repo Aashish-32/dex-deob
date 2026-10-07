@@ -272,12 +272,36 @@ class AstSlicer:
         # locals (a `Mac mac` local or JADX's `Throwable th` must not be treated
         # as a field), and gives accurate access modifiers. Fall back to regex on
         # parse failure (JADX "bad code").
-        if _HAVE_JAVALANG:
+        # Preferred parser first, then the other, then regex as a last resort.
+        order = ["treesitter", "javalang"] if self.opts.parser == "treesitter" else ["javalang"]
+        for backend in order:
             try:
-                return self._identifiers_ast(info)
+                if backend == "treesitter":
+                    return self._identifiers_treesitter(info)
+                if _HAVE_JAVALANG:
+                    return self._identifiers_ast(info)
             except Exception:
-                pass
+                continue
         return self._identifiers_regex(info)
+
+    def _identifiers_treesitter(self, info: ClassInfo) -> list[Identifier]:
+        from .ts_backend import member_identifiers
+
+        ids: list[Identifier] = []
+        seen: set[str] = set()
+
+        def add(kind: IdentifierKind, name: str, private: bool = False) -> None:
+            if is_obfuscated_name(name, kind.value):
+                ident = Identifier(kind=kind, name=name, qualifier=info.fqn, private=private)
+                if ident.key not in seen:
+                    seen.add(ident.key)
+                    ids.append(ident)
+
+        if is_obfuscated_name(info.simple):
+            add(IdentifierKind.CLASS, info.simple)
+        for kind, name, private in member_identifiers(info.source, info.simple):
+            add(IdentifierKind.METHOD if kind == "method" else IdentifierKind.FIELD, name, private)
+        return ids
 
     def _identifiers_ast(self, info: ClassInfo) -> list[Identifier]:
         ids: list[Identifier] = []

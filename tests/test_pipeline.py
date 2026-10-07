@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from dex_deob.config import ContextOptions, LLMOptions
 from dex_deob.context.ast_slicer import AstSlicer
 from dex_deob.context.naming import is_obfuscated_name
@@ -39,6 +41,32 @@ def test_slicer_indexes_sample_and_finds_identifiers():
     assert "b" in names          # method
     assert "c" in names or "d" in names  # field
     assert any("URL" in a or "java.net" in a for a in slice_.sdk_anchors)
+
+
+@pytest.mark.parametrize("parser", ["javalang", "treesitter"])
+def test_slicer_backends_agree_on_sample(parser):
+    slicer = AstSlicer(ContextOptions(parser=parser)).index_dir(SAMPLES)
+    names = {(i.kind.value, i.name) for i in slicer.slice("com.example.a").identifiers}
+    assert names == {("class", "a"), ("method", "b"), ("field", "c"), ("field", "d")}
+
+
+def test_treesitter_survives_kotlin_mangled_names(tmp_path):
+    # JADX keeps Kotlin-mangled names like Text--4IGK_g (illegal in Java). javalang
+    # rejects the whole file and drops to regex; tree-sitter isolates the bad call
+    # in an ERROR node and still finds every member — and no locals.
+    pkg = tmp_path / "a"
+    pkg.mkdir()
+    (pkg / "b.java").write_text(
+        "package a;\n"
+        "public final class b {\n"
+        "    private int c;\n"
+        "    public void d(String s) { Mac mac = null; TextKt.Text--4IGK_g(s); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    slicer = AstSlicer(ContextOptions(parser="treesitter")).index_dir(tmp_path)
+    names = {(i.kind.value, i.name) for i in slicer.slice("a.b").identifiers}
+    assert names == {("class", "b"), ("field", "c"), ("method", "d")}   # no `mac` local
 
 
 def test_schema_parse():
