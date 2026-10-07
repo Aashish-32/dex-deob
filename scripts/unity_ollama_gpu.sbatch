@@ -25,13 +25,18 @@ SIF=$WORK/ollama.sif
 
 # Per-job port so we never collide with another user on the same node.
 PORT=$((20000 + SLURM_JOB_ID % 10000))
-export OLLAMA_HOST=0.0.0.0:$PORT
+# The image sets its own OLLAMA_HOST, which beats plain exports inside Apptainer;
+# APPTAINERENV_-prefixed variables override it.
+export APPTAINERENV_OLLAMA_HOST=0.0.0.0:$PORT
+export APPTAINERENV_OLLAMA_MODELS=$OLLAMA_MODELS
 echo "NODE=$(hostname) PORT=$PORT GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
 
-apptainer exec --nv "$SIF" ollama serve &
+# /work is not mounted in containers by default (only $HOME is): bind it.
+RUN="apptainer exec --nv -B /work $SIF"
+$RUN ollama serve &
 SERVER=$!
-for i in $(seq 1 60); do apptainer exec "$SIF" ollama list >/dev/null 2>&1 && break; sleep 2; done
-apptainer exec "$SIF" ollama pull llama3:8b
-apptainer exec "$SIF" ollama pull nomic-embed-text
+for i in $(seq 1 60); do $RUN ollama list >/dev/null 2>&1 && break; sleep 2; done
+$RUN ollama pull llama3:8b
+$RUN ollama pull nomic-embed-text
 echo "READY NODE=$(hostname) PORT=$PORT"
 wait $SERVER
