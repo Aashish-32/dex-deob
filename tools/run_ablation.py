@@ -69,6 +69,8 @@ def main() -> int:
                     help="name only the top-N classes (by obfuscated-identifier count); "
                          "the SAME classes are used for every setup so B1-B3 stay comparable")
     ap.add_argument("--no-recompile", action="store_true", help="skip the javac check (slow on big apps)")
+    ap.add_argument("--setups", default="B0,B1,B2,B3",
+                    help="comma-separated subset to run, e.g. B3 for a model-selection pilot")
     ap.add_argument("--repeats", type=int, default=1,
                     help="run each LLM setup N times; report mean, std, min, max")
     ap.add_argument("--temperature", type=float, default=0.0)
@@ -100,11 +102,13 @@ def main() -> int:
         targets = targets[: args.max_classes]
     print(f"[ablation] evaluating {len(targets)} classes per setup")
 
-    slicers = {name: AstSlicer(ctx).index_dir(skeleton) for name, ctx in CONFIGS.items() if ctx is not None}
+    chosen = [s.strip() for s in args.setups.split(",") if s.strip() in CONFIGS]
+    slicers = {name: AstSlicer(CONFIGS[name]).index_dir(skeleton) for name in chosen if CONFIGS[name] is not None}
 
     runs: list[dict] = []   # one entry per (setup, repeat)
     for rep in range(1, args.repeats + 1):
-        for name, ctx in CONFIGS.items():
+        for name in chosen:
+            ctx = CONFIGS[name]
             if ctx is None and rep > 1:
                 continue            # B0 involves no model; once is enough
             tag = f"{name}_r{rep}" if args.repeats > 1 else name
@@ -160,6 +164,8 @@ def _aggregate(runs: list[dict]) -> list[dict]:
     rows = []
     for name in CONFIGS:
         rs = [r for r in runs if r["setup"] == name]
+        if not rs:
+            continue
         row = {"setup": name, "description": DESC[name], "repeats": len(rs)}
         for key in ("semantic_similarity", "exact_match_rate", "identifiers_scored", "renames_proposed"):
             vals = [r[key] for r in rs]
