@@ -9,6 +9,41 @@ and module versions to your allocation.
 > Sources: [Unity Slurm jobs](https://docs.unity.rc.umass.edu/documentation/jobs),
 > [Unity GPUs](https://docs.unity.rc.umass.edu/documentation/tools/gpus/).
 
+## Quick start — Ollama via Apptainer (the setup we actually use)
+
+Unity has Apptainer at `/usr/bin/apptainer`, so the official Ollama container runs on a
+GPU node with nothing to install. The script is [scripts/unity_ollama_gpu.sbatch](../scripts/unity_ollama_gpu.sbatch)
+(account `pi_csc592_uri_edu`; image + models cached in `/work/pi_csc592_uri_edu/$USER/ollama`,
+so only the first job downloads them).
+
+```powershell
+# 1. Copy the script once, then submit (from your PC)
+scp scripts\unity_ollama_gpu.sbatch unity:~/dex_deob_unity/ollama_gpu.sbatch
+ssh unity "cd ~/dex_deob_unity && sbatch ollama_gpu.sbatch"
+
+# 2. Wait for the READY line, which gives the node and port
+ssh unity "grep READY ~/dex_deob_unity/dexdeob-ollama-*.out"
+#    READY NODE=gpu042 PORT=29562
+
+# 3. Tunnel (leave this window open). Local 11435, since your own Ollama uses 11434.
+ssh -N -L 11435:gpu042:29562 unity
+
+# 4. In another window: point the pipeline at the tunnel
+$env:OLLAMA_HOST = "http://localhost:11435"
+python -u -m dex_deob run out\todo_ds\classes.dex --out out\todo_run --model llama3:8b --max-classes 25 -v
+python -m dex_deob eval --out out\todo_run --mapping out\todo_ds\mapping.txt
+
+# 5. When done, free the GPU
+ssh unity "scancel -n dexdeob-ollama"
+```
+
+Why bother: on this PC Ollama falls back to **CPU** (GPU discovery fails), so naming a
+large real-app class can take a minute or more. A Unity GPU is typically 10–50× faster
+and can host bigger models (`ollama pull qwen2.5-coder:32b` with `--constraint=a100|l40s|h100`).
+
+Queue tip: if the job sits in `PENDING (Priority)`, widen the accepted GPU types
+(`scontrol update jobid=<id> Features="a100|l40s|v100|2080_ti|1080_ti|titan_x"`).
+
 ## GPU sizing (pick a `--constraint`)
 
 | Model size | GPU | Notes |
