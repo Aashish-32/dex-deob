@@ -72,6 +72,9 @@ def main() -> int:
     ap.add_argument("--backend", default="ollama")
     ap.add_argument("--think", dest="think", action="store_true", default=None)
     ap.add_argument("--no-think", dest="think", action="store_false")
+    ap.add_argument("--max-classes", type=int, default=None,
+                    help="name only the top-N classes (by obfuscated-identifier count); "
+                         "the SAME classes are used for every setup so B1-B3 stay comparable")
     ap.add_argument("--jadx", default="jadx")
     ap.add_argument("--javac", default="javac")
     args = ap.parse_args()
@@ -89,6 +92,14 @@ def main() -> int:
     llm = LLMOptions(backend=args.backend, model=args.model, think=args.think)
     client = build_client(llm)
 
+    # Fix the evaluated class set once, independent of context settings.
+    ranker = AstSlicer(ContextOptions()).index_dir(skeleton)
+    targets = sorted(((f, ranker.identifier_count(f)) for f in ranker.classes), key=lambda t: t[1], reverse=True)
+    targets = [f for f, c in targets if c > 0]
+    if args.max_classes:
+        targets = targets[: args.max_classes]
+    print(f"[ablation] evaluating {len(targets)} classes per setup")
+
     rows = []
     for name, ctx in CONFIGS.items():
         skin = out / f"skin_{name}"
@@ -96,10 +107,14 @@ def main() -> int:
 
         if ctx is not None:
             slicer = AstSlicer(ctx).index_dir(skeleton)
-            for fqn in slicer.classes:
+            for i, fqn in enumerate(targets, 1):
+                if fqn not in slicer.classes:
+                    continue
                 sl = slicer.slice(fqn)
                 if sl.identifiers:
                     results.append(recover_class(client, sl))
+                if i % 10 == 0 or i == len(targets):
+                    print(f"[ablation] {name}: {i}/{len(targets)}", flush=True)
 
         renames = [r for res in results for r in res.renames]
         Renamer().apply(skeleton, skin, renames)

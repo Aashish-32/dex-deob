@@ -40,6 +40,9 @@ class LLMOptions:
     api_base: str = field(default_factory=lambda: os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"))
     api_key: str | None = field(default_factory=lambda: os.environ.get("OPENAI_API_KEY"))
     temperature: float = 0.0        # deterministic naming by default
+    # Context window. Ollama defaults to 4096 and silently drops the START of a
+    # longer prompt (the class source); real decompiled classes often exceed it.
+    num_ctx: int = 8192
     timeout_s: int = 120
     embed_model: str = "nomic-embed-text"  # for the similarity metric
     think: bool | None = None       # reasoning models: None=default, False=disable <think>
