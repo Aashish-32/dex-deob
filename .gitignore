@@ -31,3 +31,6 @@ Thumbs.db
 # Keep the proposal deck in the repo, ignore temp exports
 ~$*.pptx
 *.pdf
+
+# javac abnormal-exit argument dumps
+javac.*.args
