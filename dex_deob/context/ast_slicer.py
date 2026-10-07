@@ -61,13 +61,18 @@ class AstSlicer:
         self.opts = options or ContextOptions()
         self.classes: dict[str, ClassInfo] = {}       # fqn -> info
         self._by_simple: dict[str, list[str]] = {}    # simple name -> [fqn, ...]
+        self.skipped_large = 0                        # files skipped by size guard
 
     # ----- indexing -------------------------------------------------------
     def index_dir(self, root: Path) -> "AstSlicer":
         """Parse every ``.java`` file under ``root`` into the class index."""
         root = Path(root)
+        limit = self.opts.max_file_bytes
         for java in root.rglob("*.java"):
             try:
+                if limit and java.stat().st_size > limit:
+                    self.skipped_large += 1
+                    continue
                 source = java.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue

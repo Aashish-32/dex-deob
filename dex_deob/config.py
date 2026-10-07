@@ -20,6 +20,10 @@ class ContextOptions:
     inject_sdk_anchors: bool = True  # add framework refs R8 cannot rename
     max_callers: int = 8            # cap neighbourhood size to control prompt length
     max_callees: int = 8
+    # Skip decompiled files larger than this when indexing. In a real app, huge
+    # files are R8-merged library/Compose residue (seen: an 11.5 MB file), not app
+    # classes worth naming — and they make the extraction regexes backtrack badly.
+    max_file_bytes: int = 80_000
 
 
 @dataclass
