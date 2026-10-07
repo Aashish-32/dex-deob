@@ -69,6 +69,11 @@ def main() -> int:
                     help="name only the top-N classes (by obfuscated-identifier count); "
                          "the SAME classes are used for every setup so B1-B3 stay comparable")
     ap.add_argument("--no-recompile", action="store_true", help="skip the javac check (slow on big apps)")
+    ap.add_argument("--repeats", type=int, default=1,
+                    help="run each LLM setup N times; report mean, std, min, max")
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--num-ctx", type=int, default=8192, dest="num_ctx",
+                    help="model context window in tokens (llama3: 8192; llama3.1 / qwen2.5-coder: up to 32k+)")
     ap.add_argument("--jadx", default="jadx")
     ap.add_argument("--javac", default="javac")
     args = ap.parse_args()
@@ -83,7 +88,8 @@ def main() -> int:
     skeleton = JadxRunner(args.jadx).decompile(Path(args.dex), out / "skeleton")
 
     mapping = parse_mapping(Path(args.mapping))
-    llm = LLMOptions(backend=args.backend, model=args.model, think=args.think)
+    llm = LLMOptions(backend=args.backend, model=args.model, think=args.think,
+                     temperature=args.temperature, num_ctx=args.num_ctx)
     client = build_client(llm)
 
     # Fix the evaluated class set once, independent of context settings.
@@ -94,54 +100,76 @@ def main() -> int:
         targets = targets[: args.max_classes]
     print(f"[ablation] evaluating {len(targets)} classes per setup")
 
-    rows = []
-    for name, ctx in CONFIGS.items():
-        skin = out / f"skin_{name}"
-        results: list[ClassResult] = []
+    slicers = {name: AstSlicer(ctx).index_dir(skeleton) for name, ctx in CONFIGS.items() if ctx is not None}
 
-        if ctx is not None:
-            slicer = AstSlicer(ctx).index_dir(skeleton)
-            for i, fqn in enumerate(targets, 1):
-                if fqn not in slicer.classes:
-                    continue
-                sl = slicer.slice(fqn)
-                if sl.identifiers:
-                    results.append(recover_class(client, sl))
-                if i % 10 == 0 or i == len(targets):
-                    print(f"[ablation] {name}: {i}/{len(targets)}", flush=True)
+    runs: list[dict] = []   # one entry per (setup, repeat)
+    for rep in range(1, args.repeats + 1):
+        for name, ctx in CONFIGS.items():
+            if ctx is None and rep > 1:
+                continue            # B0 involves no model; once is enough
+            tag = f"{name}_r{rep}" if args.repeats > 1 else name
+            skin = out / f"skin_{tag}"
+            results: list[ClassResult] = []
 
-        renames = [r for res in results for r in res.renames]
-        Renamer().apply(skeleton, skin, renames)
+            if ctx is not None:
+                slicer = slicers[name]
+                for i, fqn in enumerate(targets, 1):
+                    if fqn not in slicer.classes:
+                        continue
+                    sl = slicer.slice(fqn)
+                    if sl.identifiers:
+                        results.append(recover_class(client, sl))
+                    if i % 10 == 0 or i == len(targets):
+                        print(f"[ablation] {tag}: {i}/{len(targets)}", flush=True)
 
-        pairs = _pairs(results, mapping) if ctx is not None else []
-        sim = semantic_similarity(client, pairs) if pairs else 0.0
-        n_scored = len(pairs)
-        exact = (sum(p == t for p, t in pairs) / len(pairs)) if pairs else 0.0
-        (out / f"renames_{name}.json").write_text(json.dumps(
-            [{"class": res.target_class, "kind": r.identifier.kind.value, "old": r.identifier.name,
-              "new": r.new_name, "confidence": r.confidence} for res in results for r in res.renames],
-            indent=1), encoding="utf-8")
-        if args.no_recompile:
-            rate, after_ok, before_ok = 0.0, 0, 0
-        else:
-            rate, after_ok, before_ok = recompilability_rate(skeleton, skin, javac_bin=args.javac)
+            renames = [r for res in results for r in res.renames]
+            Renamer().apply(skeleton, skin, renames)
 
-        row = {
-            "setup": name,
-            "description": DESC[name],
-            "renames_proposed": len(renames),
-            "identifiers_scored": n_scored,
-            "semantic_similarity": round(sim, 4),
-            "exact_match_rate": round(exact, 4),
-            "recompilability_rate": round(rate, 4),
-            "files_compiling": f"{after_ok}/{before_ok}",
-        }
-        rows.append(row)
-        print(f"[ablation] {name}: {row}")
+            pairs = _pairs(results, mapping) if ctx is not None else []
+            sim = semantic_similarity(client, pairs) if pairs else 0.0
+            exact = (sum(p == t for p, t in pairs) / len(pairs)) if pairs else 0.0
+            (out / f"renames_{tag}.json").write_text(json.dumps(
+                [{"class": res.target_class, "kind": r.identifier.kind.value, "old": r.identifier.name,
+                  "new": r.new_name, "confidence": r.confidence} for res in results for r in res.renames],
+                indent=1), encoding="utf-8")
+            if args.no_recompile:
+                rate, after_ok, before_ok = 0.0, 0, 0
+            else:
+                rate, after_ok, before_ok = recompilability_rate(skeleton, skin, javac_bin=args.javac)
 
+            run = {
+                "setup": name, "repeat": rep, "description": DESC[name],
+                "renames_proposed": len(renames), "identifiers_scored": len(pairs),
+                "semantic_similarity": round(sim, 4), "exact_match_rate": round(exact, 4),
+                "recompilability_rate": round(rate, 4), "files_compiling": f"{after_ok}/{before_ok}",
+            }
+            runs.append(run)
+            print(f"[ablation] {tag}: {run}", flush=True)
+
+    rows = _aggregate(runs)
+    (out / "ablation_runs.json").write_text(json.dumps(runs, indent=2), encoding="utf-8")
     _write_reports(out, rows, args)
     print(f"\nWrote {out/'ablation.md'}, {out/'ablation.csv'}, {out/'ablation.json'}")
     return 0
+
+
+def _aggregate(runs: list[dict]) -> list[dict]:
+    """Mean / std / min / max of each metric per setup across repeats."""
+    import statistics as st
+
+    rows = []
+    for name in CONFIGS:
+        rs = [r for r in runs if r["setup"] == name]
+        row = {"setup": name, "description": DESC[name], "repeats": len(rs)}
+        for key in ("semantic_similarity", "exact_match_rate", "identifiers_scored", "renames_proposed"):
+            vals = [r[key] for r in rs]
+            row[f"{key}_mean"] = round(st.mean(vals), 4)
+            row[f"{key}_std"] = round(st.pstdev(vals), 4) if len(vals) > 1 else 0.0
+            row[f"{key}_min"], row[f"{key}_max"] = min(vals), max(vals)
+        row["recompilability_rate"] = rs[-1]["recompilability_rate"]
+        row["files_compiling"] = rs[-1]["files_compiling"]
+        rows.append(row)
+    return rows
 
 
 def _write_reports(out: Path, rows: list[dict], args) -> None:
@@ -152,16 +180,19 @@ def _write_reports(out: Path, rows: list[dict], args) -> None:
         w.writeheader()
         w.writerows(rows)
 
+    think = " --no-think" if args.think is False else ""
     lines = [
-        f"# B0-B3 ablation ({args.model}{' --no-think' if args.think is False else ''})",
+        f"# B0-B3 ablation ({args.model}{think}, num_ctx={args.num_ctx}, "
+        f"temperature={args.temperature}, repeats={args.repeats})",
         "",
-        "| Setup | Context | Renames | Scored (n) | Semantic sim | Recompilability |",
+        "| Setup | Context | Scored (n) | Semantic sim (mean ± std) | Exact match (mean ± std) | Recompilability |",
         "|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"| {r['setup']} | {r['description']} | {r['renames_proposed']} | "
-            f"{r['identifiers_scored']} | {r['semantic_similarity']} | "
+            f"| {r['setup']} | {r['description']} | {r['identifiers_scored_mean']:.0f} | "
+            f"{r['semantic_similarity_mean']:.3f} ± {r['semantic_similarity_std']:.3f} | "
+            f"{r['exact_match_rate_mean']:.1%} ± {r['exact_match_rate_std']:.1%} | "
             f"{r['recompilability_rate']} ({r['files_compiling']}) |"
         )
     (out / "ablation.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
