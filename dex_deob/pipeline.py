@@ -46,11 +46,18 @@ class Pipeline:
         # --- Phase 2: Skin -----------------------------------------------
         self._log(f"[3/4] LLM ({cfg.llm.backend}:{cfg.llm.model}): recovering names")
         client = build_client(cfg.llm)
+        # Classes with the most obfuscated identifiers first, so a capped run on a
+        # large (real) app spends its budget on the highest-value classes.
+        candidates = [(fqn, slicer.slice(fqn)) for fqn in slicer.classes]
+        candidates = [(fqn, sl) for fqn, sl in candidates if sl.identifiers]
+        candidates.sort(key=lambda t: len(t[1].identifiers), reverse=True)
+        if cfg.max_classes is not None:
+            candidates = candidates[: cfg.max_classes]
+
         results: list[ClassResult] = []
-        for fqn in slicer.classes:
-            slice_ = slicer.slice(fqn)
-            if not slice_.identifiers:
-                continue
+        for i, (fqn, slice_) in enumerate(candidates, 1):
+            if cfg.verbose and (i == 1 or i % 10 == 0 or i == len(candidates)):
+                self._log(f"      naming {i}/{len(candidates)}: {fqn}")
             res = recover_class(client, slice_)
             if res.error:
                 self._log(f"      ! {fqn}: {res.error}")

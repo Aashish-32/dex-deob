@@ -29,6 +29,7 @@ def _build_config(args: argparse.Namespace) -> Config:
         context=ctx,
         llm=llm,
         confidence_threshold=args.min_confidence,
+        max_classes=args.max_classes,
         verbose=args.verbose,
     )
 
@@ -120,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--api-base", dest="api_base", default=None,
                         help="OpenAI-compatible base URL (e.g. vLLM on Unity: http://localhost:8000/v1)")
     common.add_argument("--min-confidence", type=float, default=0.5, dest="min_confidence")
+    common.add_argument("--max-classes", type=int, default=None, dest="max_classes",
+                        help="cap classes sent to the LLM (bounds large real-app runs)")
     common.add_argument("--no-slice", action="store_true", help="ablation: disable AST slicing (B1)")
     common.add_argument("--no-anchors", action="store_true", help="ablation: disable SDK anchors (B2)")
     common.add_argument("--think", dest="think", action="store_true", default=None,
