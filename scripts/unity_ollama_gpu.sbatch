@@ -12,8 +12,8 @@
 # Ollama server on a Unity GPU node for the dex_deob pipeline (Phase 2).
 # Runs the official container via Apptainer: no installs, no root.
 # Copy to Unity (e.g. ~/dex_deob_unity/) and submit with: sbatch ollama_gpu.sbatch
-# llama3:8b needs ~6 GB VRAM, so any listed GPU works; for 30B+ models restrict
-# --constraint to a100|l40s|h100.
+# llama3:8b needs ~6 GB VRAM, so any listed GPU works. For 30B+ models or long
+# context windows, override at submit time: sbatch --constraint="l40s|a100|h100" --mem=64G
 
 WORK=/work/pi_csc592_uri_edu/$USER/ollama
 export APPTAINER_CACHEDIR=$WORK/apptainer-cache
@@ -36,7 +36,8 @@ RUN="apptainer exec --nv -B /work $SIF"
 $RUN ollama serve &
 SERVER=$!
 for i in $(seq 1 60); do $RUN ollama list >/dev/null 2>&1 && break; sleep 2; done
-$RUN ollama pull llama3:8b
-$RUN ollama pull nomic-embed-text
+# Models to pull: override at submit time, e.g.
+#   sbatch --export=ALL,MODELS="llama3.1:8b qwen2.5-coder:32b nomic-embed-text" ...
+for m in ${MODELS:-llama3:8b nomic-embed-text}; do $RUN ollama pull "$m"; done
 echo "READY NODE=$(hostname) PORT=$PORT"
 wait $SERVER
