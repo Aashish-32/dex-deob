@@ -67,7 +67,7 @@ def cmd_slice(args: argparse.Namespace) -> int:
 def cmd_eval(args: argparse.Namespace) -> int:
     from .datasets.mapping import parse_mapping
     from .phase2_skin.llm_client import build_client
-    from .validation.metrics import recompilability_rate, semantic_similarity
+    from .validation.metrics import ground_truth_pairs, recompilability_rate, semantic_similarity
 
     cfg = _build_config(args)
     out = Path(args.out)
@@ -81,23 +81,18 @@ def cmd_eval(args: argparse.Namespace) -> int:
             print(f"No rename map at {renames_file}; run `run` first.", file=sys.stderr)
             return 2
         proposed = json.loads(renames_file.read_text(encoding="utf-8"))
-        pred_to_truth: dict[str, str] = {}
-        for fqn, items in proposed.items():
-            for item in items:
-                # Class names resolve against the fully-qualified obfuscated name;
-                # members resolve within their owning class.
-                if item.get("kind") == "class":
-                    truth = mapping.original_class(fqn)
-                else:
-                    truth = mapping.original_member(fqn, item["old"])
-                if truth:
-                    pred_to_truth[item["new"]] = truth.rsplit(".", 1)[-1]
+        entries = [(fqn, it.get("kind"), it["old"], it["new"]) for fqn, items in proposed.items() for it in items]
+        pairs, missing, synthetic = ground_truth_pairs(entries, mapping)
         client = build_client(cfg.llm)
-        report["semantic_similarity"] = semantic_similarity(client, pred_to_truth)
-        report["n_identifiers_scored"] = len(pred_to_truth)
+        report["semantic_similarity"] = semantic_similarity(client, pairs)
+        report["n_identifiers_scored"] = len(pairs)
+        report["n_renames_proposed"] = len(entries)
+        report["n_without_ground_truth"] = missing
+        report["n_compiler_generated_excluded"] = synthetic
+        report["exact_match_rate"] = (sum(p == t for p, t in pairs) / len(pairs)) if pairs else 0.0
 
     # Skeleton integrity.
-    if (out / "skeleton").exists() and (out / "skin").exists():
+    if not args.no_recompile and (out / "skeleton").exists() and (out / "skin").exists():
         rate, still, base = recompilability_rate(
             out / "skeleton", out / "skin", classpath=args.classpath, javac_bin=cfg.javac_bin
         )
@@ -147,6 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--mapping", help="path to R8 mapping.txt")
     e.add_argument("--classpath", default=None,
                    help="javac classpath for recompilability (e.g. path to android.jar for real APKs)")
+    e.add_argument("--no-recompile", action="store_true",
+                   help="skip the javac recompilability check (slow on large apps)")
     e.set_defaults(func=cmd_eval)
 
     return p

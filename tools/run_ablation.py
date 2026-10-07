@@ -34,7 +34,7 @@ from dex_deob.phase1_skeleton.jadx_runner import JadxRunner
 from dex_deob.phase2_skin.llm_client import build_client, recover_class
 from dex_deob.reassembly.renamer import Renamer
 from dex_deob.types import ClassResult, IdentifierKind
-from dex_deob.validation.metrics import recompilability_rate, semantic_similarity
+from dex_deob.validation.metrics import ground_truth_pairs, recompilability_rate, semantic_similarity
 
 CONFIGS = {
     "B0": None,
@@ -50,17 +50,10 @@ DESC = {
 }
 
 
-def _pred_to_truth(results: list[ClassResult], mapping: R8Mapping) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for res in results:
-        for r in res.renames:
-            if r.identifier.kind is IdentifierKind.CLASS:
-                truth = mapping.original_class(res.target_class)
-            else:
-                truth = mapping.original_member(res.target_class, r.identifier.name)
-            if truth:
-                out[r.new_name] = truth.rsplit(".", 1)[-1]
-    return out
+def _pairs(results: list[ClassResult], mapping: R8Mapping) -> list[tuple[str, str]]:
+    entries = [(res.target_class, r.identifier.kind.value, r.identifier.name, r.new_name)
+               for res in results for r in res.renames]
+    return ground_truth_pairs(entries, mapping)[0]   # human-written names only
 
 
 def main() -> int:
@@ -75,6 +68,7 @@ def main() -> int:
     ap.add_argument("--max-classes", type=int, default=None,
                     help="name only the top-N classes (by obfuscated-identifier count); "
                          "the SAME classes are used for every setup so B1-B3 stay comparable")
+    ap.add_argument("--no-recompile", action="store_true", help="skip the javac check (slow on big apps)")
     ap.add_argument("--jadx", default="jadx")
     ap.add_argument("--javac", default="javac")
     args = ap.parse_args()
@@ -119,9 +113,18 @@ def main() -> int:
         renames = [r for res in results for r in res.renames]
         Renamer().apply(skeleton, skin, renames)
 
-        sim = semantic_similarity(client, _pred_to_truth(results, mapping)) if ctx is not None else 0.0
-        n_scored = len(_pred_to_truth(results, mapping)) if ctx is not None else 0
-        rate, after_ok, before_ok = recompilability_rate(skeleton, skin, javac_bin=args.javac)
+        pairs = _pairs(results, mapping) if ctx is not None else []
+        sim = semantic_similarity(client, pairs) if pairs else 0.0
+        n_scored = len(pairs)
+        exact = (sum(p == t for p, t in pairs) / len(pairs)) if pairs else 0.0
+        (out / f"renames_{name}.json").write_text(json.dumps(
+            [{"class": res.target_class, "kind": r.identifier.kind.value, "old": r.identifier.name,
+              "new": r.new_name, "confidence": r.confidence} for res in results for r in res.renames],
+            indent=1), encoding="utf-8")
+        if args.no_recompile:
+            rate, after_ok, before_ok = 0.0, 0, 0
+        else:
+            rate, after_ok, before_ok = recompilability_rate(skeleton, skin, javac_bin=args.javac)
 
         row = {
             "setup": name,
@@ -129,6 +132,7 @@ def main() -> int:
             "renames_proposed": len(renames),
             "identifiers_scored": n_scored,
             "semantic_similarity": round(sim, 4),
+            "exact_match_rate": round(exact, 4),
             "recompilability_rate": round(rate, 4),
             "files_compiling": f"{after_ok}/{before_ok}",
         }
