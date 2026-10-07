@@ -44,11 +44,24 @@ class JadxRunner:
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # --no-res / --no-imports keep output focused on code; -d sets the dir.
         cmd = [
             jadx,
             "--no-res",
             "--show-bad-code",   # keep partially-decompiled methods rather than dropping them
+            # Keep R8's names exactly as they are. JADX otherwise renames things to
+            # avoid collisions (package `y` -> `p080y`, field `a` -> `f1a`), and those
+            # names no longer match R8's mapping.txt, which breaks ground truth.
+            "--rename-flags", "none",
+            # Don't restore names from Kotlin metadata / intrinsics. R8 leaves that
+            # metadata in the APK, so JADX would otherwise write ORIGINAL names into
+            # the "obfuscated" skeleton and leak the answer to the model.
+            "--use-kotlin-methods-for-var-names", "disable",
+            "-Pkotlin-metadata.class-alias=no",
+            "-Pkotlin-metadata.method-args=no",
+            "-Pkotlin-metadata.fields=no",
+            "-Pkotlin-metadata.companion=no",
+            "-Pkotlin-metadata.to-string=no",
+            "-Pkotlin-metadata.getters=no",
             "-d", str(out_dir),
             str(input_path),
         ]

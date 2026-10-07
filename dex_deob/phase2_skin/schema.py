@@ -72,7 +72,9 @@ def parse_rename_response(
     data = json.loads(_extract_json(text))
     by_name: dict[str, Identifier] = {i.name: i for i in identifiers}
 
-    renames: list[Rename] = []
+    # One rename per identifier: models sometimes return several candidates for
+    # the same old name; keep the highest-confidence one so it isn't scored twice.
+    best: dict[str, Rename] = {}
     for entry in data.get("renames", []):
         old = str(entry.get("old", "")).strip()
         new = str(entry.get("new", "")).strip()
@@ -86,5 +88,7 @@ def parse_rename_response(
             continue
         if not _NEW_NAME_RE.match(new):
             continue
-        renames.append(Rename(identifier=ident, new_name=new, confidence=max(0.0, min(1.0, conf))))
-    return renames
+        rename = Rename(identifier=ident, new_name=new, confidence=max(0.0, min(1.0, conf)))
+        if ident.key not in best or rename.confidence > best[ident.key].confidence:
+            best[ident.key] = rename
+    return list(best.values())

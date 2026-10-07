@@ -49,6 +49,18 @@ def test_schema_parse():
     assert renames[0].new_name == "sendAuthRequest"
 
 
+def test_schema_parse_keeps_one_rename_per_identifier():
+    # Several candidates for the same old name must collapse to the best one,
+    # otherwise the similarity metric scores the identifier multiple times.
+    ids = [Identifier(IdentifierKind.METHOD, "b", "com.example.a")]
+    raw = ('{"renames":[{"old":"b","new":"getMenu","confidence":0.4},'
+           '{"old":"b","new":"sendRequest","confidence":0.9},'
+           '{"old":"b","new":"getView","confidence":0.6}]}')
+    renames = parse_rename_response(raw, ids)
+    assert len(renames) == 1
+    assert renames[0].new_name == "sendRequest"
+
+
 def test_schema_parse_rejects_unknown_and_invalid():
     ids = [Identifier(IdentifierKind.METHOD, "b", "com.example.a")]
     raw = '{"renames":[{"old":"zzz","new":"x","confidence":1},{"old":"b","new":"1bad","confidence":1}]}'
