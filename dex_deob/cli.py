@@ -21,6 +21,8 @@ def _build_config(args: argparse.Namespace) -> Config:
         inject_sdk_anchors=not args.no_anchors,
     )
     llm = LLMOptions(backend=args.backend, model=args.model, think=args.think)
+    if getattr(args, "api_base", None):
+        llm.api_base = args.api_base
     return Config(
         input_path=getattr(args, "input", None),
         out_dir=Path(args.out),
@@ -96,7 +98,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     # Skeleton integrity.
     if (out / "skeleton").exists() and (out / "skin").exists():
         rate, still, base = recompilability_rate(
-            out / "skeleton", out / "skin", javac_bin=cfg.javac_bin
+            out / "skeleton", out / "skin", classpath=args.classpath, javac_bin=cfg.javac_bin
         )
         report["recompilability_rate"] = rate
         report["files_compiling_after"] = still
@@ -115,6 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--out", default="out", help="output directory (default: out)")
     common.add_argument("--backend", default="ollama", choices=["ollama", "openai", "echo"])
     common.add_argument("--model", default="llama3:8b", help="LLM model id")
+    common.add_argument("--api-base", dest="api_base", default=None,
+                        help="OpenAI-compatible base URL (e.g. vLLM on Unity: http://localhost:8000/v1)")
     common.add_argument("--min-confidence", type=float, default=0.5, dest="min_confidence")
     common.add_argument("--no-slice", action="store_true", help="ablation: disable AST slicing (B1)")
     common.add_argument("--no-anchors", action="store_true", help="ablation: disable SDK anchors (B2)")
@@ -138,6 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     e = sub.add_parser("eval", parents=[common], help="evaluate an output dir against R8 ground truth")
     e.add_argument("--mapping", help="path to R8 mapping.txt")
+    e.add_argument("--classpath", default=None,
+                   help="javac classpath for recompilability (e.g. path to android.jar for real APKs)")
     e.set_defaults(func=cmd_eval)
 
     return p

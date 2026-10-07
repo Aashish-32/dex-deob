@@ -97,6 +97,57 @@ class EchoClient:
         return vec
 
 
+class OpenAIClient:
+    """OpenAI-compatible Chat Completions backend.
+
+    Works against api.openai.com and, more usefully here, a **vLLM** server on an
+    HPC node (e.g. Unity) serving a 30–70B model — point `api_base` at the tunnelled
+    endpoint (http://localhost:8000/v1). JSON is requested via `response_format`,
+    which both OpenAI and recent vLLM honour for schema-constrained output.
+    """
+
+    def __init__(self, opts: LLMOptions) -> None:
+        self.opts = opts
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.opts.api_key}"} if self.opts.api_key else {}
+
+    def complete(self, system: str, user: str) -> str:
+        import requests
+
+        if self.opts.think is False:
+            user = user + "\n/no_think"
+        body = {
+            "model": self.opts.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": self.opts.temperature,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "identifier_map", "schema": IDENTIFIER_MAP_SCHEMA, "strict": True},
+            },
+        }
+        resp = requests.post(
+            f"{self.opts.api_base.rstrip('/')}/chat/completions",
+            json=body, headers=self._headers(), timeout=self.opts.timeout_s,
+        )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
+
+    def embed(self, text: str) -> list[float]:
+        import requests
+
+        resp = requests.post(
+            f"{self.opts.api_base.rstrip('/')}/embeddings",
+            json={"model": self.opts.embed_model, "input": text},
+            headers=self._headers(), timeout=self.opts.timeout_s,
+        )
+        resp.raise_for_status()
+        return resp.json()["data"][0]["embedding"]
+
+
 def build_client(opts: LLMOptions) -> LLMClient:
     backend = opts.backend.lower()
     if backend == "ollama":
@@ -104,7 +155,7 @@ def build_client(opts: LLMOptions) -> LLMClient:
     if backend == "echo":
         return EchoClient(opts)
     if backend == "openai":
-        raise NotImplementedError("OpenAI backend not wired yet; use 'ollama' or 'echo'.")
+        return OpenAIClient(opts)
     raise ValueError(f"Unknown LLM backend: {opts.backend!r}")
 
 
