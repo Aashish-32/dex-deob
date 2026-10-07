@@ -73,19 +73,57 @@ def resolve_classpath(spec: str | None) -> str | None:
     return os.pathsep.join(entries) or None
 
 
-_ERROR_RE = re.compile(r"^(.+?\.java):\d+: error:", re.MULTILINE)
+_ERROR_RE = re.compile(r"^(.+?\.java):\d+: error: (.*)$", re.MULTILINE)
+# javac messages that come from the PARSER (the file is not syntactically Java).
+_SYNTAX_RE = re.compile(
+    r"expected$|illegal start of|not a statement|unclosed |reached end of file|"
+    r"illegal character|class, interface, enum, or record expected|orphaned "
+)
+_ABNORMAL = 4    # javac exit status for an internal abort
+
+
+class IncompleteCompileError(RuntimeError):
+    """javac aborted before type-checking every file, so 'no errors reported'
+    would NOT mean 'compiles'. Raised instead of returning a misleading count."""
+
+
+def _run_javac(javac: str, files: list[Path], classpath: str | None, extra: list[str]):
+    out = Path(tempfile.mkdtemp(prefix="dexdeob-javac-"))
+    args = ["-proc:none", "-nowarn", "-encoding", "UTF-8", "-Xmaxerrs", "1000000",
+            *extra, "-implicit:none", "-d", out.as_posix()]
+    if classpath:
+        args += ["-cp", classpath.replace("\\", "/")]
+    args += [f.as_posix() for f in files]
+    argfile = out / "args.txt"
+    argfile.write_text("\n".join(f'"{a}"' for a in args), encoding="utf-8")
+    # cwd=out: javac dumps javac.<date>.args into the working directory on an
+    # abnormal exit; keep that out of the project.
+    proc = subprocess.run([javac, f"@{argfile}"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", cwd=str(out))
+    shutil.rmtree(out, ignore_errors=True)
+    errors: dict[Path, list[str]] = {}
+    for m in _ERROR_RE.finditer(proc.stdout + proc.stderr):
+        errors.setdefault(Path(m.group(1)).resolve(), []).append(m.group(2))
+    return proc.returncode, errors
 
 
 def batch_compile(root: Path, classpath: str | None = None, javac_bin: str = "javac") -> tuple[list[Path], set[Path]]:
-    """Compile every ``.java`` under ``root`` in ONE javac run and attribute errors
-    to files. Returns ``(all_files, files_with_errors)``.
+    """Compile every ``.java`` under ``root`` and attribute errors to files.
+    Returns ``(all_files, files_with_errors)``.
 
-    One run instead of one per file: it is far faster on a real app, and each
-    file can resolve its sibling classes (the way SK2Decompile hands the C
-    compiler the ground-truth headers). ``-XDshould-stop.ifError=FLOW`` keeps
-    javac type-checking every file even after it finds errors in some, so one
-    broken file doesn't hide the status of the rest. Arguments go through an
-    @argfile to stay under the Windows command-line limit.
+    One javac run over the whole tree instead of one per file: far faster on a
+    real app, and each file resolves its sibling classes (the way SK2Decompile
+    gives the C compiler the ground-truth headers).
+
+    Two passes, because decompiled code is not always syntactically Java (e.g.
+    Kotlin-mangled names like ``Text--4IGK_g``):
+      1. find files with SYNTAX errors; they count as not compiling and are
+         excluded — if left in, javac either stops after parsing (default) or
+         aborts mid type-check (``-XDshould-stop.ifError=FLOW``), and every file
+         it never reached would look like it compiled;
+      2. type-check the rest with ``-XDshould-stop.ifError=FLOW`` so errors in
+         one file don't stop javac from checking the others.
+    Raises IncompleteCompileError if javac still aborts.
     """
     javac = _resolve_javac(javac_bin)
     root = Path(root).resolve()
@@ -93,16 +131,20 @@ def batch_compile(root: Path, classpath: str | None = None, javac_bin: str = "ja
     if not files:
         return [], set()
 
-    out = Path(tempfile.mkdtemp(prefix="dexdeob-javac-"))
-    args = ["-proc:none", "-nowarn", "-encoding", "UTF-8", "-Xmaxerrs", "1000000",
-            "-XDshould-stop.ifError=FLOW", "-implicit:none", "-d", out.as_posix()]
-    if classpath:
-        args += ["-cp", classpath.replace("\\", "/")]
-    args += [f.as_posix() for f in files]
-    argfile = out / "args.txt"
-    argfile.write_text("\n".join(f'"{a}"' for a in args), encoding="utf-8")
+    syntax_bad: set[Path] = set()
+    remaining = list(files)
+    for _ in range(5):
+        _, errs = _run_javac(javac, remaining, classpath, [])     # default policy: parse errors surface first
+        new = {f for f, msgs in errs.items() if any(_SYNTAX_RE.search(m) for m in msgs)} & set(remaining)
+        if not new:
+            break
+        syntax_bad |= new
+        remaining = [f for f in remaining if f not in new]
 
-    proc = subprocess.run([javac, f"@{argfile}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    bad = {Path(m.group(1)).resolve() for m in _ERROR_RE.finditer(proc.stdout + proc.stderr)}
-    shutil.rmtree(out, ignore_errors=True)
-    return files, {f for f in files if f in bad}
+    code, errs = _run_javac(javac, remaining, classpath, ["-XDshould-stop.ifError=FLOW"]) if remaining else (0, {})
+    if code == _ABNORMAL:
+        raise IncompleteCompileError(
+            f"javac aborted (exit {code}) while type-checking {len(remaining)} files under {root}; "
+            "file-level compile results would be unreliable")
+    bad = syntax_bad | {f for f in remaining if f in errs}
+    return files, bad
