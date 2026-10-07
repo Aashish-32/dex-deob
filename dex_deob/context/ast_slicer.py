@@ -201,11 +201,12 @@ class AstSlicer:
         return out
 
     def identifier_count(self, fqn: str) -> int:
-        """Number of obfuscated identifiers in a class WITHOUT building its call
-        graph — cheap enough to run over every class in a large app to pick which
-        ones are worth the expensive full slice + LLM call."""
+        """Approximate obfuscated-identifier count, used only to RANK classes for a
+        capped run. Uses the fast regex extractor (no javalang parse, no call
+        graph) so it stays cheap over thousands of decompiled files in a real app;
+        exact extraction happens later in the full slice of the chosen classes."""
         info = self.classes.get(fqn)
-        return len(self._obfuscated_identifiers(info)) if info else 0
+        return len(self._identifiers_regex(info)) if info else 0
 
     def _obfuscated_identifiers(self, info: ClassInfo) -> list[Identifier]:
         # Prefer the AST: it distinguishes real fields/methods from method-body
