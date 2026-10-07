@@ -67,7 +67,11 @@ def _run(cmd: list[str], **kw) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", required=True, help="directory of .java sources")
+    inputs = ap.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--src", help="directory of .java sources (compiled with javac)")
+    inputs.add_argument("--classes", nargs="+",
+                        help="already-compiled .class directories, e.g. a Gradle app's "
+                             "tmp/kotlin-classes/release and intermediates/javac/... dirs")
     ap.add_argument("--rules", required=True, help="R8 keep-rules .pro file")
     ap.add_argument("--out", default="out/dataset", help="output directory")
     ap.add_argument("--sdk", help="Android SDK root (else ANDROID_HOME / default)")
@@ -83,19 +87,33 @@ def main() -> int:
     print(f"android.jar {android_jar}")
     print(f"R8:         {r8_jar}")
 
-    src = Path(args.src)
     out = Path(args.out)
     classes = out / "classes"
     if out.exists():
         shutil.rmtree(out)
     classes.mkdir(parents=True)
 
-    java_files = [str(p) for p in src.rglob("*.java")]
-    if not java_files:
-        sys.exit(f"No .java under {src}")
-
-    # 1) compile
-    _run([args.javac, "-d", str(classes), *java_files])
+    if args.src:
+        # 1a) compile hand-written sources
+        java_files = [str(p) for p in Path(args.src).rglob("*.java")]
+        if not java_files:
+            sys.exit(f"No .java under {args.src}")
+        _run([args.javac, "-d", str(classes), *java_files])
+    else:
+        # 1b) take a real app's already-compiled classes. Only the app's own code
+        # goes in; its libraries are left out, so R8 renames exactly the app code
+        # (the part with meaningful ground-truth names).
+        n = 0
+        for d in args.classes:
+            d = Path(d)
+            if not d.is_dir():
+                sys.exit(f"Not a directory: {d}")
+            for f in d.rglob("*.class"):
+                target = classes / f.relative_to(d)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, target)
+                n += 1
+        print(f"collected {n} .class files")
 
     # 2) jar
     input_jar = out / "input.jar"
