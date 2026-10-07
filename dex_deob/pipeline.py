@@ -46,19 +46,20 @@ class Pipeline:
         # --- Phase 2: Skin -----------------------------------------------
         self._log(f"[3/4] LLM ({cfg.llm.backend}:{cfg.llm.model}): recovering names")
         client = build_client(cfg.llm)
-        # Classes with the most obfuscated identifiers first, so a capped run on a
-        # large (real) app spends its budget on the highest-value classes.
-        candidates = [(fqn, slicer.slice(fqn)) for fqn in slicer.classes]
-        candidates = [(fqn, sl) for fqn, sl in candidates if sl.identifiers]
-        candidates.sort(key=lambda t: len(t[1].identifiers), reverse=True)
+        # Rank classes by obfuscated-identifier count (cheap, no call graph), then
+        # full-slice only the ones we will actually name. On a real app with
+        # thousands of decompiled classes this avoids an O(n^2) slice of everything.
+        counts = [(fqn, slicer.identifier_count(fqn)) for fqn in slicer.classes]
+        ranked = sorted(((f, c) for f, c in counts if c > 0), key=lambda t: t[1], reverse=True)
         if cfg.max_classes is not None:
-            candidates = candidates[: cfg.max_classes]
+            ranked = ranked[: cfg.max_classes]
+        self._log(f"      {len(ranked)} classes to name (of {len(slicer.classes)} indexed)")
 
         results: list[ClassResult] = []
-        for i, (fqn, slice_) in enumerate(candidates, 1):
-            if cfg.verbose and (i == 1 or i % 10 == 0 or i == len(candidates)):
-                self._log(f"      naming {i}/{len(candidates)}: {fqn}")
-            res = recover_class(client, slice_)
+        for i, (fqn, _) in enumerate(ranked, 1):
+            if cfg.verbose and (i == 1 or i % 10 == 0 or i == len(ranked)):
+                self._log(f"      naming {i}/{len(ranked)}: {fqn}")
+            res = recover_class(client, slicer.slice(fqn))
             if res.error:
                 self._log(f"      ! {fqn}: {res.error}")
             results.append(res)
