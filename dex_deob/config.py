@@ -28,6 +28,11 @@ class ContextOptions:
     # sees. R8 leaves them in place and they spell out ORIGINAL class/method
     # names, which would let the model copy the answer instead of inferring it.
     strip_debug_metadata: bool = True
+    # Java parser for identifier extraction: "treesitter" (error-tolerant;
+    # survives Kotlin-mangled names in JADX output) or "javalang" (strict, Java 8).
+    # On the real TODO app tree-sitter extracted members with 100% precision vs
+    # 96.3% for javalang+regex fallback (40 false positives), and was faster.
+    parser: str = "treesitter"
 
 
 @dataclass

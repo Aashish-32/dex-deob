@@ -19,6 +19,7 @@ def _build_config(args: argparse.Namespace) -> Config:
     ctx = ContextOptions(
         slice_ast=not args.no_slice,
         inject_sdk_anchors=not args.no_anchors,
+        parser=args.parser,
     )
     llm = LLMOptions(backend=args.backend, model=args.model, think=args.think)
     if getattr(args, "api_base", None):
@@ -120,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="cap classes sent to the LLM (bounds large real-app runs)")
     common.add_argument("--no-slice", action="store_true", help="ablation: disable AST slicing (B1)")
     common.add_argument("--no-anchors", action="store_true", help="ablation: disable SDK anchors (B2)")
+    common.add_argument("--parser", choices=["treesitter", "javalang"], default="treesitter",
+                        help="Java parser for identifier extraction (treesitter tolerates invalid JADX output)")
     common.add_argument("--think", dest="think", action="store_true", default=None,
                         help="enable reasoning for thinking models (default: server default)")
     common.add_argument("--no-think", dest="think", action="store_false",

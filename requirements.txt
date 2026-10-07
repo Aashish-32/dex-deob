@@ -1,10 +1,8 @@
 # --- Core pipeline ---
-javalang>=0.13.0        # pure-Python Java parser (AST slicing, re-assembly)
+tree-sitter>=0.23       # error-tolerant Java parser (default identifier extraction)
+tree-sitter-java>=0.23
+javalang>=0.13.0        # strict Java 8 parser (re-assembly; extraction fallback)
 requests>=2.31          # Ollama / HTTP LLM API calls
-
-# --- Optional: alternative parser backend ---
-# tree-sitter>=0.21
-# tree-sitter-java>=0.21
 
 # --- Evaluation metrics ---
 numpy>=1.26             # cosine similarity over embeddings
