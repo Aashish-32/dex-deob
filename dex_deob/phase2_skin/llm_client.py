@@ -46,7 +46,7 @@ class OllamaClient:
             ],
             "format": IDENTIFIER_MAP_SCHEMA,  # constrained decoding
             "stream": False,
-            "options": {"temperature": self.opts.temperature},
+            "options": {"temperature": self.opts.temperature, "num_ctx": self.opts.num_ctx},
         }
         if self.opts.think is not None:
             payload["think"] = self.opts.think
