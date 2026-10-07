@@ -53,6 +53,7 @@ class Config:
 
     # --- Behaviour ---
     confidence_threshold: float = 0.5  # drop renames the model is unsure about
+    max_classes: int | None = None     # cap classes sent to the LLM (bound real-app runs)
     verbose: bool = False
 
     def __post_init__(self) -> None:
