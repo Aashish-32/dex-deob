@@ -200,6 +200,39 @@ def test_class_field_method_sharing_name_renamed_independently(tmp_path):
     assert "return this.millis;" in out
 
 
+def test_same_simple_name_in_two_packages_renamed_independently(tmp_path):
+    # Real R8 output reuses `a` in every package. Renaming x.a must not touch
+    # y.a, and a fully-qualified reference to x.a must follow the rename.
+    root = tmp_path / "src"
+    (root / "x").mkdir(parents=True)
+    (root / "y").mkdir(parents=True)
+    (root / "x" / "a.java").write_text("package x;\npublic class a { public static int K = 1; }", encoding="utf-8")
+    (root / "y" / "a.java").write_text(
+        "package y;\npublic class a { int v = x.a.K; x.a ref; }", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.CLASS, "a", "x.a"), "Config", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, renames)
+    assert (dst / "x" / "Config.java").exists()
+    ya = (dst / "y" / "a.java").read_text(encoding="utf-8")
+    assert "public class a" in ya                     # y.a untouched
+    assert "x.Config.K" in ya and "x.Config ref" in ya  # qualified refs follow
+
+
+def test_class_name_collision_in_package_is_avoided(tmp_path):
+    root = tmp_path / "src" / "p"
+    root.mkdir(parents=True)
+    for n in ("a", "b"):
+        (root / f"{n}.java").write_text(f"package p;\npublic class {n} {{}}", encoding="utf-8")
+    renames = [
+        Rename(Identifier(IdentifierKind.CLASS, "a", "p.a"), "Helper", 0.9),
+        Rename(Identifier(IdentifierKind.CLASS, "b", "p.b"), "Helper", 0.6),   # would collide
+    ]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(tmp_path / "src", dst, renames)
+    assert (dst / "p" / "Helper.java").exists() and (dst / "p" / "b.java").exists()
+    assert len(list((dst / "p").glob("*.java"))) == 2          # nothing overwritten
+
+
 def test_public_members_stay_global(tmp_path):
     # A public method renamed in its defining class must also update at its call
     # site in another class, or that class won't compile.

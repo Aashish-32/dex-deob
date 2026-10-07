@@ -38,12 +38,28 @@ _CLASS_NODES = {"ClassDeclaration", "InterfaceDeclaration", "EnumDeclaration", "
 _IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
 
 
+def visible_classes(package: str, imports: list[str], known_fqns: set[str]) -> dict[str, str]:
+    """Simple name -> fqn for the classes a file can refer to by simple name:
+    its single-type imports, then the classes of its own package (Java's rules,
+    minus wildcard imports and nested types). R8 reuses short names like `a` in
+    every package, so a simple name must be resolved per file, never globally."""
+    visible: dict[str, str] = {}
+    for fqn in known_fqns:
+        pkg, _, simple = fqn.rpartition(".")
+        if pkg == package:
+            visible[simple] = fqn
+    for imp in imports:
+        if imp in known_fqns:                      # explicit import shadows same-package
+            visible[imp.rsplit(".", 1)[-1]] = imp
+    return visible
+
+
 def rewrite_ast(
     source: str,
-    class_map: dict[str, str],          # old simple class name -> new simple name (global)
-    method_maps: dict[str, dict[str, str]],  # fqn -> {old method -> new}
-    field_maps: dict[str, dict[str, str]],   # fqn -> {old field -> new}
-    simple_to_fqn: dict[str, str],      # simple class name -> fqn (unambiguous only)
+    class_renames: dict[str, str],           # class fqn -> new simple name
+    method_maps: dict[str, dict[str, str]],  # class fqn -> {old method -> new}
+    field_maps: dict[str, dict[str, str]],   # class fqn -> {old field -> new}
+    known_fqns: set[str],                    # every class fqn in the project
 ) -> str | None:
     """Return the rewritten source, or None if the file could not be parsed."""
     if not _HAVE_JAVALANG:
@@ -55,15 +71,26 @@ def rewrite_ast(
         return None
 
     package = tree.package.name if tree.package else ""
+    visible = visible_classes(package, [i.path for i in (tree.imports or []) if not i.wildcard and not i.static],
+                              known_fqns)
+    # Simple names this file can see that refer to a renamed class.
+    class_map = {s: class_renames[f] for s, f in visible.items() if f in class_renames}
 
-    # Name tokens with positions, and a flag for whether each is a `.member` access.
+    # Name tokens with positions, a flag for `.member` access, and the dotted
+    # qualifier in front of each token (for fully-qualified type references).
     name_toks: list[tuple[int, int, str]] = []
     is_dot_preceded: list[bool] = []
+    qualifier_of: list[str] = []
     prev_was_dot = False
+    chain: list[str] = []          # identifiers of the current a.b.c chain so far
     for tok in all_tokens:
         if isinstance(tok, JLId):
             name_toks.append((tok.position[0], tok.position[1], tok.value))
             is_dot_preceded.append(prev_was_dot)
+            qualifier_of.append(".".join(chain) if prev_was_dot else "")
+            chain = (chain if prev_was_dot else []) + [tok.value]
+        elif not (isinstance(tok, Separator) and tok.value == "."):
+            chain = []
         prev_was_dot = isinstance(tok, Separator) and tok.value == "."
 
     claimed: set[int] = set()        # token indices already handled (never class-renamed)
@@ -114,9 +141,9 @@ def rewrite_ast(
         if qualifier == "":
             return enclosing_fqn(path)         # implicit this
         ts = var_types.get(qualifier, qualifier)
-        if ts in method_maps or ts in field_maps:
+        if ts in known_fqns:
             return ts
-        return simple_to_fqn.get(ts)
+        return visible.get(ts)          # resolved through this file's package/imports
 
     # --- 2) walk declarations + references, claiming tokens ---
     for path, node in tree:
@@ -129,7 +156,11 @@ def rewrite_ast(
         # reference and corrupts it.
         if T in _CLASS_NODES:
             if pos:
-                claim(node.name, pos[0], pos[1], class_map.get(node.name))
+                nested = any(type(p).__name__ in _CLASS_NODES for p in path)
+                fqn = f"{package}.{node.name}" if package else node.name
+                # Only top-level classes are renamed; a nested class named like a
+                # top-level class elsewhere in the package must not pick up its name.
+                claim(node.name, pos[0], pos[1], None if nested else class_renames.get(fqn))
         elif T == "ConstructorDeclaration":
             if pos:
                 claim(node.name, pos[0], pos[1], class_map.get(node.name))
@@ -176,7 +207,6 @@ def rewrite_ast(
     # protect ALL tokens on package/import lines from step 3. A package segment
     # can be spelled like a class (R8 names a package `a` and a class `a`), so it
     # must never be class-renamed as if it were a type reference. ---
-    fqn_to_new = {simple_to_fqn[s]: n for s, n in class_map.items() if s in simple_to_fqn}
     protected_lines: set[int] = set()
     if tree.package and tree.package.position:
         protected_lines.add(tree.package.position[0])
@@ -184,7 +214,7 @@ def rewrite_ast(
         if not imp.position:
             continue
         protected_lines.add(imp.position[0])
-        new_simple = fqn_to_new.get(imp.path)
+        new_simple = class_renames.get(imp.path)
         if not new_simple:
             continue
         simple = imp.path.rsplit(".", 1)[-1]
@@ -201,7 +231,14 @@ def rewrite_ast(
 
     # --- 3) remaining type references (ReferenceType has no position) ---
     for i, (l, c, v) in enumerate(name_toks):
-        if i in claimed or is_dot_preceded[i]:
+        if i in claimed:
+            continue
+        if is_dot_preceded[i]:
+            # Fully-qualified reference `com.x.pkg.a` (or `com.x.pkg.a.FIELD`): the
+            # dotted prefix is a package and `prefix.v` is a renamed class.
+            full = f"{qualifier_of[i]}.{v}"
+            if qualifier_of[i] and full in class_renames and class_renames[full] != v:
+                edits[i] = class_renames[full]
             continue
         if v in class_map and class_map[v] != v:
             edits[i] = class_map[v]

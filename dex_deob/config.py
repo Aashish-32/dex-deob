@@ -70,6 +70,12 @@ class Config:
     # --- Behaviour ---
     confidence_threshold: float = 0.5  # drop renames the model is unsure about
     max_classes: int | None = None     # cap classes sent to the LLM (bound real-app runs)
+    # javac classpath for the app's libraries (android.jar;@libs.txt). Needed for a
+    # meaningful recompile check and for verify_compile.
+    classpath: str | None = None
+    # Compiler safety net: roll back the renames of any class whose file compiled
+    # before renaming but not after (needs classpath).
+    verify_compile: bool = False
     verbose: bool = False
 
     def __post_init__(self) -> None:
