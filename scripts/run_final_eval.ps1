@@ -30,8 +30,8 @@ foreach ($app in $Apps) {
     $libs = Join-Path $DataDir "${app}_ds_libs.txt"
     if ($app -eq "todo" -and -not (Test-Path $libs)) { $libs = Join-Path $DataDir "todo_classpath.txt" }
     $out = Join-Path $OutDir "${app}__$tag"
-    if (Test-Path (Join-Path $out "ablation.json")) { Write-Output "== $app: already done, skipping"; continue }
-    if (-not (Test-Path (Join-Path $ds "classes.dex"))) { Write-Output "== $app: no dataset at $ds, skipping"; continue }
+    if (Test-Path (Join-Path $out "ablation.json")) { Write-Output "== ${app}: already done, skipping"; continue }
+    if (-not (Test-Path (Join-Path $ds "classes.dex"))) { Write-Output "== ${app}: no dataset at $ds, skipping"; continue }
 
     Write-Output "== $app ($Model, num_ctx=$NumCtx, repeats=$Repeats) started $(Get-Date -Format HH:mm)"
     $started = Get-Date
