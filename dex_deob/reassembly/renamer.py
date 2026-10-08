@@ -192,6 +192,7 @@ class Renamer:
         classpath: str | None,
         javac_bin: str = "javac",
         max_rounds: int = 4,
+        baseline: tuple[list[Path], set[Path]] | None = None,
     ) -> tuple[int, list[Rename]]:
         """``apply``, then use the compiler as a safety net.
 
@@ -200,7 +201,9 @@ class Renamer:
         are rolled back and everything is re-applied; repeat until no file
         regresses or ``max_rounds`` is hit. Catches breakage no static check
         sees, e.g. a new method name colliding with an inherited framework method.
-        Returns ``(files_written, dropped_renames)``.
+        Returns ``(files_written, dropped_renames)``. ``baseline`` is an optional
+        precomputed ``batch_compile(src_dir, ...)`` result to avoid recompiling the
+        unchanged original tree on every call.
         """
         import shutil
 
@@ -208,7 +211,7 @@ class Renamer:
 
         src_dir, dst_dir = Path(src_dir), Path(dst_dir)
         cp = resolve_classpath(classpath)
-        files, bad = batch_compile(src_dir, cp, javac_bin)
+        files, bad = baseline if baseline is not None else batch_compile(src_dir, cp, javac_bin)
         ok_before = {_file_fqn(f.read_text(encoding="utf-8", errors="replace")) for f in files if f not in bad}
 
         active = list(renames)
