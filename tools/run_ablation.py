@@ -105,6 +105,13 @@ def main() -> int:
     llm = LLMOptions(backend=args.backend, model=args.model, think=args.think,
                      temperature=args.temperature, num_ctx=args.num_ctx)
     client = build_client(llm)
+    # Warm-up: load the model onto the GPU before timing-sensitive requests. On a
+    # fresh server the first real request otherwise timed out and silently lost
+    # the largest class from the first run (seen on Markor and Catima).
+    try:
+        client.complete("Reply with {\"renames\": []}", "warm-up")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ablation] warm-up request failed: {exc}", flush=True)
 
     # Fix the evaluated class set once, independent of context settings.
     ranker = AstSlicer(ContextOptions()).index_dir(skeleton)

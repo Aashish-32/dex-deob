@@ -74,6 +74,28 @@ def exact_by_language(run_dir: Path, mapping_path: Path) -> dict[str, list[float
     return per_lang
 
 
+def valid_repeats(run_dir: Path, runs: list[dict], setup: str) -> tuple[list[dict], int]:
+    """Drop repeats where a class failed to return (e.g. a request timed out while
+    the model was still loading): a repeat is excluded if some class has renames
+    in every OTHER repeat of this setup but none in it. Returns (kept, n_excluded)."""
+    rs = [r for r in runs if r["setup"] == setup]
+    if len(rs) < 2:
+        return rs, 0
+    classes = {}
+    for r in rs:
+        f = run_dir / f"renames_{setup}_r{r['repeat']}.json"
+        classes[r["repeat"]] = ({x["class"] for x in json.loads(f.read_text(encoding="utf-8"))}
+                                if f.exists() else None)
+    kept = []
+    for r in rs:
+        mine = classes[r["repeat"]]
+        others = [c for k, c in classes.items() if k != r["repeat"] and c is not None]
+        if mine is not None and others and (set.intersection(*others) - mine):
+            continue
+        kept.append(r)
+    return kept, len(rs) - len(kept)
+
+
 def ms(mean: float, std: float, pct: bool = False) -> str:
     return f"{mean:.1%} ± {std:.1%}" if pct else f"{mean:.3f} ± {std:.3f}"
 
@@ -98,30 +120,53 @@ def main() -> int:
             continue
         agg = {r["setup"]: r for r in json.loads((d / "ablation.json").read_text(encoding="utf-8"))}
         runs = json.loads((d / "ablation_runs.json").read_text(encoding="utf-8")) if (d / "ablation_runs.json").exists() else []
+        offline = json.loads((d / "recompile.json").read_text(encoding="utf-8")) if (d / "recompile.json").exists() else []
         for s in SETUPS:
             r = agg.get(s)
             if not r:
                 continue
-            rr = [x for x in runs if x["setup"] == s]
+            rr, excluded = valid_repeats(d, runs, s) if runs else ([], 0)
+            if rr and s != "B0":
+                sims = [x["semantic_similarity"] for x in rr]
+                exs = [x["exact_match_rate"] for x in rr]
+                r = dict(r, semantic_similarity_mean=st.mean(sims), exact_match_rate_mean=st.mean(exs),
+                         semantic_similarity_std=st.pstdev(sims) if len(sims) > 1 else 0.0,
+                         exact_match_rate_std=st.pstdev(exs) if len(exs) > 1 else 0.0,
+                         identifiers_scored_mean=st.mean(x["identifiers_scored"] for x in rr))
             vr = [x.get("verified_recompilability") for x in rr if x.get("verified_recompilability") is not None]
             dropped = [x.get("renames_dropped_by_verify", 0) for x in rr]
+            raw_rate, compiling = r["recompilability_rate"], r["files_compiling"]
+            # Offline compile results (tools/recompile_from_renames.py) take
+            # precedence: runs with -NoRecompile have no in-run compile numbers.
+            off = {e["run"]: e for e in offline}
+            kept_tags = [f"{s}_r{x['repeat']}" for x in rr] or [s]
+            hits = [off[t] for t in kept_tags if t in off] or ([off[s]] if s in off else [])
+            if hits:
+                raw_rate = st.mean(h["recompilability_raw"] for h in hits)
+                vr = [h["recompilability_verified"] for h in hits]
+                dropped = [h["renames_dropped_by_verify"] for h in hits]
+                compiling = f"{hits[0]['files_compiling_after_raw']}/{hits[0]['files_compiling_before']}"
             row = {
                 "app": app, "lang": LANG[app], "setup": s,
                 "scored": r["identifiers_scored_mean"],
                 "sim_mean": r["semantic_similarity_mean"], "sim_std": r["semantic_similarity_std"],
                 "exact_mean": r["exact_match_rate_mean"], "exact_std": r["exact_match_rate_std"],
-                "recompile_raw": r["recompilability_rate"], "files_compiling": r["files_compiling"],
+                "recompile_raw": raw_rate, "files_compiling": compiling,
                 "recompile_verified": st.mean(vr) if vr else None,
                 "dropped_mean": st.mean(dropped) if dropped else 0,
+                "repeats_used": len(rr), "repeats_excluded": excluded,
             }
             rows.append(row)
             if s == "B0":
-                lines.append(f"| {NAMES[app]} | {LANG[app]} | B0 | — | — | — | baseline {r['files_compiling']} | — | — |")
+                base = (f"{offline[0]['files_compiling_before']} files compile" if offline
+                        else r["files_compiling"])
+                lines.append(f"| {NAMES[app]} | {LANG[app]} | B0 | — | — | — | baseline: {base} | — | — |")
             else:
                 ver = f"{row['recompile_verified']:.1%}" if row["recompile_verified"] is not None else "—"
                 lines.append(
                     f"| {NAMES[app]} | {LANG[app]} | {s} | {row['scored']:.0f} | {ms(row['sim_mean'], row['sim_std'])} | "
-                    f"{ms(row['exact_mean'], row['exact_std'], True)} | {row['recompile_raw']:.1%} | {ver} | {row['dropped_mean']:.0f} |")
+                    f"{ms(row['exact_mean'], row['exact_std'], True)} | {row['recompile_raw']:.1%} | {ver} | {row['dropped_mean']:.0f} |"
+                    + (f" *({excluded} repeat(s) excluded: class failed to return)*" if excluded else ""))
 
     lines += ["", "## By language group (mean of per-app means)", "",
               "| Group | Setup | Apps | Semantic sim | Exact match |", "|---|---|---|---|---|"]
