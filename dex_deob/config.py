@@ -48,7 +48,10 @@ class LLMOptions:
     # Context window. Ollama defaults to 4096 and silently drops the START of a
     # longer prompt (the class source); real decompiled classes often exceed it.
     num_ctx: int = 8192
-    timeout_s: int = 120
+    # Per-request timeout. Generous: the first request after a server starts
+    # also loads the model onto the GPU (~minutes for a 32B model), and a
+    # timed-out request silently drops that class from the run.
+    timeout_s: int = 600
     embed_model: str = "nomic-embed-text"  # for the similarity metric
     think: bool | None = None       # reasoning models: None=default, False=disable <think>
 
