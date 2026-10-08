@@ -17,6 +17,7 @@ param(
     [string[]]$Apps = @("markor", "aegis", "catima", "todo", "fnotes")
 )
 
+$Apps = $Apps | ForEach-Object { $_ -split "," } | Where-Object { $_ }   # accept "a,b,c" too
 $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
 $env:OLLAMA_HOST = $OllamaHost
 $repo = Split-Path -Parent $PSScriptRoot
