@@ -85,9 +85,17 @@ def main() -> int:
     args = ap.parse_args()
 
     out = Path(args.out)
+    lock = out / ".running.lock"
+    if lock.exists():
+        # Another run (e.g. a second GPU job given the same app) owns this
+        # directory. Wiping it would destroy that run's in-progress results.
+        print(f"[ablation] {out} is in use by another run ({lock.read_text(encoding='utf-8').strip()}); skipping")
+        return 0
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
+    import os, socket, time as _time
+    lock.write_text(f"pid {os.getpid()} on {socket.gethostname()} since {_time.strftime('%H:%M')}", encoding="utf-8")
 
     # Phase 1 once.
     print("[ablation] JADX decompiling once ...")
@@ -166,6 +174,7 @@ def main() -> int:
     rows = _aggregate(runs)
     (out / "ablation_runs.json").write_text(json.dumps(runs, indent=2), encoding="utf-8")
     _write_reports(out, rows, args)
+    lock.unlink(missing_ok=True)
     print(f"\nWrote {out/'ablation.md'}, {out/'ablation.csv'}, {out/'ablation.json'}")
     return 0
 
