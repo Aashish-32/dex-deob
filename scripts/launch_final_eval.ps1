@@ -11,7 +11,8 @@ param(
     [string]$Model = "qwen2.5-coder:32b",
     [int]$NumCtx = 32768,
     [string]$OutDir = "$env:TEMP\final_eval",
-    [string]$RemoteDir = "~/dex_deob_unity"
+    [string]$RemoteDir = "~/dex_deob_unity",
+    [switch]$NoRecompile    # passed through to run_final_eval.ps1
 )
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -30,10 +31,11 @@ while ($pending.Count -gt 0) {
                 -RedirectStandardError (Join-Path $OutDir "tunnel_$port.log")
             Start-Sleep -Seconds 8
             $group = ($apps -replace ",", "_")
-            Start-Process -WindowStyle Hidden powershell -ArgumentList @(
-                "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "scripts\run_final_eval.ps1"),
+            $runArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "scripts\run_final_eval.ps1"),
                 "-Model", $Model, "-NumCtx", $NumCtx, "-OllamaHost", "http://localhost:$port",
-                "-OutDir", $OutDir, "-Apps", $apps) `
+                "-OutDir", $OutDir, "-Apps", $apps)
+            if ($NoRecompile) { $runArgs += "-NoRecompile" }
+            Start-Process -WindowStyle Hidden powershell -ArgumentList $runArgs `
                 -RedirectStandardOutput (Join-Path $OutDir "$group.log") -RedirectStandardError (Join-Path $OutDir "$group.err")
             $pending.Remove($job)
         } elseif (-not ($line | Where-Object { $_ -match "PENDING|RUNNING|CONFIGURING" })) {
