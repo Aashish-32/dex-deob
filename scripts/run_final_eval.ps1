@@ -14,7 +14,10 @@ param(
     [string]$OllamaHost = "http://localhost:11436",
     [string]$DataDir = "$env:TEMP",
     [string]$OutDir = "$env:TEMP\final_eval",
-    [string[]]$Apps = @("markor", "aegis", "catima", "todo", "fnotes")
+    [string[]]$Apps = @("markor", "aegis", "catima", "todo", "fnotes"),
+    # Skip in-run compile checks (GPU time only); compute recompilability later
+    # from the saved renames with tools/recompile_from_renames.py.
+    [switch]$NoRecompile
 )
 
 $Apps = $Apps | ForEach-Object { $_ -split "," } | Where-Object { $_ }   # accept "a,b,c" too
@@ -38,7 +41,7 @@ foreach ($app in $Apps) {
     & python -u (Join-Path $repo "tools\run_ablation.py") `
         --dex (Join-Path $ds "classes.dex") --mapping (Join-Path $ds "mapping.txt") `
         --out $out --model $Model --num-ctx $NumCtx --repeats $Repeats --max-classes $MaxClasses `
-        --classpath "$androidJar;@$libs" --verify-compile *>&1 |
+        $(if ($NoRecompile) { "--no-recompile" } else { @("--classpath", "$androidJar;@$libs", "--verify-compile") }) *>&1 |
         ForEach-Object { "$_" } | Select-String -Pattern "^\[ablation\] B\d(_r\d)?: \{|Error|Traceback"
     Write-Output ("== $app finished in {0:N0} min" -f ((Get-Date) - $started).TotalMinutes)
 }
