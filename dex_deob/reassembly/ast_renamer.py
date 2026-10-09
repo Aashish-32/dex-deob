@@ -168,6 +168,17 @@ def rewrite_ast(
             mm = method_maps.get(enclosing_fqn(path) or "", {})
             if pos:
                 claim(node.name, pos[0], pos[1], mm.get(node.name))
+        elif T == "EnumConstantDeclaration":
+            # Enum constants are members, like fields. javalang gives them no
+            # position, so locate each from its enum's declaration (constants are
+            # the first matching tokens after it). Without this claim, a constant
+            # named like a renamed class in the same package (R8 reuses `c`, `d`
+            # for both) was class-renamed in step 3.
+            enum_node = next((p for p in reversed(path) if type(p).__name__ == "EnumDeclaration"), None)
+            epos = getattr(enum_node, "position", None)
+            if epos:
+                fm = field_maps.get(enclosing_fqn(path) or "", {})
+                claim(node.name, epos[0], epos[1], fm.get(node.name))
         elif T == "FieldDeclaration":
             fm = field_maps.get(enclosing_fqn(path) or "", {})
             if pos:
@@ -234,11 +245,22 @@ def rewrite_ast(
         if i in claimed:
             continue
         if is_dot_preceded[i]:
-            # Fully-qualified reference `com.x.pkg.a` (or `com.x.pkg.a.FIELD`): the
-            # dotted prefix is a package and `prefix.v` is a renamed class.
-            full = f"{qualifier_of[i]}.{v}"
-            if qualifier_of[i] and full in class_renames and class_renames[full] != v:
+            qual = qualifier_of[i]
+            # Fully-qualified class reference `com.x.pkg.a`: the dotted prefix is
+            # a package and `prefix.v` is a renamed class.
+            full = f"{qual}.{v}"
+            if qual and full in class_renames and class_renames[full] != v:
                 edits[i] = class_renames[full]
+                continue
+            # Static member through a class path, `com.x.pkg.a.FIELD` or `a.FIELD`
+            # (e.g. enum constants in switch maps: `iArr[c.v.c.ordinal()]`). javalang
+            # folds these into a method-call qualifier string, so the reference
+            # handlers above never see them.
+            owner = qual if qual in known_fqns else visible.get(qual)
+            if owner:
+                new = field_maps.get(owner, {}).get(v) or method_maps.get(owner, {}).get(v)
+                if new and new != v:
+                    edits[i] = new
             continue
         if v in class_map and class_map[v] != v:
             edits[i] = class_map[v]
