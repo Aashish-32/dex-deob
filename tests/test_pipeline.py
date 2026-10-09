@@ -294,3 +294,33 @@ def test_mapping_parse():
     assert m.original_class("com.example.a") == "com.example.NetworkManager"
     assert m.original_member("com.example.a", "b") == "sendAuthRequest"
     assert m.original_member("com.example.a", "c") == "authToken"
+
+
+def test_static_member_through_class_path_is_renamed(tmp_path):
+    # `c.v.c.ordinal()` reaches enum constant `c` of class c.v through its full
+    # class path; renaming the constant must update this reference too.
+    root = tmp_path / "src"
+    (root / "c").mkdir(parents=True)
+    (root / "x").mkdir(parents=True)
+    (root / "c" / "v.java").write_text("package c;\npublic enum v { b, c }", encoding="utf-8")
+    (root / "x" / "a.java").write_text(
+        "package x;\npublic class a { int f() { return c.v.c.ordinal(); } }", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.FIELD, "c", "c.v"), "CHECKLIST", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, renames)
+    assert "c.v.CHECKLIST.ordinal()" in (dst / "x" / "a.java").read_text(encoding="utf-8")
+
+
+def test_enum_constants_not_mistaken_for_same_named_classes(tmp_path):
+    # Package `c` has classes `c.c`, `c.d` and an enum `c.v` whose constants are
+    # also named c, d. Renaming the classes must not rename the constants.
+    root = tmp_path / "src" / "c"
+    root.mkdir(parents=True)
+    (root / "c.java").write_text("package c;\npublic class c {}", encoding="utf-8")
+    (root / "d.java").write_text("package c;\npublic class d {}", encoding="utf-8")
+    (root / "v.java").write_text("package c;\npublic enum v { a, b, c, d }", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.CLASS, "c", "c.c"), "AppConfig", 0.9),
+               Rename(Identifier(IdentifierKind.CLASS, "d", "c.d"), "Prefs", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(tmp_path / "src", dst, renames)
+    assert "public enum v { a, b, c, d }" in (dst / "c" / "v.java").read_text(encoding="utf-8")
