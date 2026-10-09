@@ -54,12 +54,39 @@ def visible_classes(package: str, imports: list[str], known_fqns: set[str]) -> d
     return visible
 
 
+
+def file_field_types(source: str, known_fqns: set[str]) -> dict[str, str]:
+    """For the primary class in `source`, map each field name to the fqn of its
+    declared type, resolved through the file's package and imports. Only app
+    types (in `known_fqns`) are kept. Used to follow field chains when renaming."""
+    if not _HAVE_JAVALANG:
+        return {}
+    try:
+        tree = javalang.parse.parse(source)
+    except Exception:
+        return {}
+    package = tree.package.name if tree.package else ""
+    visible = visible_classes(package, [i.path for i in (tree.imports or []) if not i.wildcard and not i.static],
+                              known_fqns)
+    out: dict[str, str] = {}
+    top = next((t for t in (tree.types or [])), None)
+    for member in (getattr(top, "body", None) or []):
+        if type(member).__name__ != "FieldDeclaration":
+            continue
+        tname = getattr(member.type, "name", None)
+        owner = (tname if tname in known_fqns else visible.get(tname)) if tname else None
+        if owner:
+            for d in member.declarators:
+                out[d.name] = owner
+    return out
+
 def rewrite_ast(
     source: str,
     class_renames: dict[str, str],           # class fqn -> new simple name
     method_maps: dict[str, dict[str, str]],  # class fqn -> {old method -> new}
     field_maps: dict[str, dict[str, str]],   # class fqn -> {old field -> new}
     known_fqns: set[str],                    # every class fqn in the project
+    field_types: dict[str, dict[str, str]] | None = None,  # class fqn -> {field -> type fqn}
 ) -> str | None:
     """Return the rewritten source, or None if the file could not be parsed."""
     if not _HAVE_JAVALANG:
@@ -140,15 +167,53 @@ def rewrite_ast(
             return None
         if qualifier == "":
             return enclosing_fqn(path)         # implicit this
+        if qualifier in known_fqns:
+            return qualifier
+        if "." in qualifier and field_types:
+            # A field chain `x.a.p`: resolve `x`, then follow declared field types.
+            head, *rest = qualifier.split(".")
+            owner = resolve(head, path)
+            for part in rest:
+                owner = field_types.get(owner or "", {}).get(part)
+                if owner is None:
+                    return None
+            return owner
         ts = var_types.get(qualifier, qualifier)
         if ts in known_fqns:
             return ts
         return visible.get(ts)          # resolved through this file's package/imports
 
     # --- 2) walk declarations + references, claiming tokens ---
+    handled: set[int] = set()   # reference nodes already resolved as part of a chain
     for path, node in tree:
         T = type(node).__name__
         pos = getattr(node, "position", None)
+        if id(node) in handled:
+            continue
+
+        if T == "This" and getattr(node, "selectors", None):
+            # `this.a.p.foo()`: follow the chain. The first field belongs to the
+            # current class; each later member belongs to the declared type of the
+            # field before it (decompiled listeners/inner classes reach their
+            # activity's fields this way). Once the type is unknown, the remaining
+            # selectors are left alone (they are `.member` tokens, so the class
+            # pass skips them too).
+            owner = enclosing_fqn(path)
+            for sel in node.selectors:
+                st, spos = type(sel).__name__, getattr(sel, "position", None)
+                if st not in ("MemberReference", "MethodInvocation"):
+                    break
+                handled.add(id(sel))
+                if owner is None or not spos:
+                    owner = None
+                    continue
+                if st == "MemberReference":
+                    claim(sel.member, spos[0], spos[1], field_maps.get(owner, {}).get(sel.member))
+                    owner = (field_types or {}).get(owner, {}).get(sel.member)
+                else:
+                    claim(sel.member, spos[0], spos[1], method_maps.get(owner, {}).get(sel.member))
+                    owner = None      # return types are not tracked
+            continue
 
         # Member declarations and references are ALWAYS claimed — even when the
         # LLM proposed no rename for them — so step 3 never mistakes a member
