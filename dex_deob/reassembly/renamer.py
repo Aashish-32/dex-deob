@@ -66,11 +66,22 @@ class Renamer:
             elif ident.kind is IdentifierKind.FIELD:
                 consider(field_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
 
+        from .ast_renamer import file_field_types
+
         known_fqns: set[str] = set()
+        sources: dict[str, str] = {}
         for java in Path(src_dir).rglob("*.java"):
-            fqn = _file_fqn(java.read_text(encoding="utf-8", errors="replace"))
+            src = java.read_text(encoding="utf-8", errors="replace")
+            fqn = _file_fqn(src)
             if fqn:
                 known_fqns.add(fqn)
+                sources[fqn] = src
+        # fqn -> {field -> declared type fqn}, for resolving field chains like this.a.p
+        field_types: dict[str, dict[str, str]] = {}
+        for fqn, src in sources.items():
+            ft = file_field_types(src, known_fqns)
+            if ft:
+                field_types[fqn] = ft
 
         # Class-name collisions within a package (highest confidence wins).
         taken: dict[str, set[str]] = {}
@@ -99,7 +110,7 @@ class Renamer:
                 out[cls] = keep
             return out
 
-        return class_renames, dedupe(method_best), dedupe(field_best), known_fqns
+        return class_renames, dedupe(method_best), dedupe(field_best), known_fqns, field_types
 
     # ----- single source --------------------------------------------------
     def rewrite_source(self, source: str, mapping: dict[str, str]) -> str:
@@ -159,7 +170,7 @@ class Renamer:
         """Copy ``src_dir`` to ``dst_dir`` with renames applied. Returns the
         number of files written."""
         src_dir, dst_dir = Path(src_dir), Path(dst_dir)
-        class_renames, method_maps, field_maps, known_fqns = self._project_model(renames, src_dir)
+        class_renames, method_maps, field_maps, known_fqns, field_types = self._project_model(renames, src_dir)
         count = 0
         for java in src_dir.rglob("*.java"):
             rel = java.relative_to(src_dir)
@@ -168,7 +179,7 @@ class Renamer:
             # Primary: scope-aware AST rename. Falls back to a flat rewrite only
             # when the file cannot be parsed - and even then names are resolved
             # per file (own package + imports, own members), never globally.
-            new_source = rewrite_ast(source, class_renames, method_maps, field_maps, known_fqns)
+            new_source = rewrite_ast(source, class_renames, method_maps, field_maps, known_fqns, field_types)
             if new_source is None:
                 new_source = self.rewrite_source(
                     source, _fallback_map(source, class_renames, method_maps, field_maps, known_fqns))
