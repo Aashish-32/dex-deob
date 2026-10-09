@@ -43,6 +43,7 @@ def main() -> int:
     ap.add_argument("--run", required=True, help="an ablation output dir (has skeleton/ and renames_*.json)")
     ap.add_argument("--classpath", required=True)
     ap.add_argument("--javac", default="javac")
+    ap.add_argument("--only", help="comma-separated run tags to process, e.g. B1_r2,B2_r2,B3_r2")
     args = ap.parse_args()
 
     run = Path(args.run)
@@ -59,8 +60,11 @@ def main() -> int:
 
     results = []
     work = Path(tempfile.mkdtemp(prefix="dexdeob-recompile-"))
+    only = set(args.only.split(",")) if args.only else None
     for rf in sorted(run.glob("renames_B*.json")):
         tag = rf.stem.removeprefix("renames_")
+        if only and tag not in only:
+            continue
         renames = load_renames(rf)
         t = time.time()
 
