@@ -37,6 +37,7 @@ is the story behind them.
 | 21 | Offline recovery | Local embeddings 2 s/call → hours | Embedding job on a GPU + deduped concurrent embedding: 50 s/app |
 | 22 | Renamer on 5 apps | Enum constants, static members, `this.a.p` chains broke compiles | Role-aware enum/static handling; field-type chains (Catima 86→90%) |
 | 23 | Reading the results | Identical repeats hid sampling uncertainty; confounded language claim | Paired bootstrap CIs; naming-convention and leakage splits |
+| 24 | Every class, 10 apps | Recompilation fell to 43–70%: cross-class renames inconsistent | Seven re-assembler fixes (overrides, inheritance, scoping, visibility): 81–100% |
 
 ---
 
@@ -442,25 +443,94 @@ tooling) produced the recompilability numbers.
 
 ---
 
+## 24. Naming every class of 10 apps — `name_all.py`, `7e6c344`, `25af4ea`
+
+**Goal.** The ablation named each app's 25 largest classes: 29–52% of the obfuscated
+names. To say how the tool does on a *whole* app, name every class. And to
+strengthen the Java/Kotlin comparison, add more apps.
+
+**More apps.** Seven candidates were picked by their real language mix on GitHub,
+single-module and from different authors. Five built:
+
+| App | Problem | Fix |
+|---|---|---|
+| LibreTorrent | R8 crashed: the build tools' R8 (API 36) was given the API 37 platform | Use the newest platform R8 supports (`ff030eb`); still crashes on this app, dropped |
+| Simple Keyboard | Repo is missing the Gradle wrapper jar | Copy one in (it's generic) |
+| Simple Keyboard | `R.jar` not found: newest Android Gradle plugin uses a new folder | Added that folder (`compile_and_runtime_r_class_jar`) |
+| Omni-Notes, NetGuard | Their own Gradle builds fail | Dropped |
+| Taskbar | GitHub says 20% Kotlin, but the app module is all Java | Grouped as Java |
+
+Result: Termux, Simple Keyboard, Taskbar (Java), Notally, Material Files (Kotlin).
+
+**Running it.** `tools/name_all.py` names every class, largest first, and appends each
+result to `progress.jsonl` the moment it finishes, so a killed job resumes.
+`scripts/unity_name_all.sbatch` runs the model server *and* the naming in one GPU job,
+so nothing depends on an SSH tunnel or the laptop. Up to six GPUs ran at once, one
+app each; a per-app lock (refreshed after every class) stops two jobs from naming the
+same app. About 10 s per class on an L40S; all 4,197 classes in a few hours.
+
+**Naming results** held up: similarity 0.59–0.80, exact 5–42%, and every Kotlin app
+beats every Java app on exact match. The 25-class sample was representative for three
+of five apps, a little optimistic for Aegis, and clearly optimistic for TODO, whose
+largest classes leak their names through `toString()`.
+
+**Roadblock: recompilation collapsed.** With every class renamed, only 43–70% of
+previously compiling files still compiled (vs 90–100% on the 25-class sample). Naming
+every class exercises cross-class references the sample barely touched:
+
+| Bug | Example | Fix |
+|---|---|---|
+| Bare names always treated as locals | `if (c == null) c = new b(ctx)`: the static field's declaration was renamed, its uses weren't | Java's rule: local or parameter if one is declared in the enclosing method or lambda, else a field |
+| Variable named like its type | `private final a a;`: the claim took the type token, so the name was class-renamed | Claim the type token first |
+| Synthetic class comment | `public final /* synthetic */ class X`: file not renamed with its class | Allow comments in the pattern |
+| Overrides named separately | Interface method `formatText`, implementation `a`: no longer overrides | One name per override group (most confident); dropped if it collides anywhere |
+| Inherited members | `super.n()`, inherited `m()`: not renamed | Look members up through app superclasses/interfaces |
+| Private vs inherited | R8 reuses a private field's letter for an accessible superclass field | Skip other classes' private members, as Java does |
+| Qualified member named like its qualifier | `a.a(x)`: the method token was read as the class path `a.a` | Match the member token by its exact qualifier chain |
+
+| Raw recompilability | Termux | Markor | Catima | Aegis | Fossify |
+|---|---|---|---|---|---|
+| First full-app run | 43% | 67% | 68% | 70% | 70% |
+| After all fixes | **100%** | **92%** | **87%** | **84%** | **81%** |
+
+All ten apps: 65–100% raw (8 of 10 at 84%+), 81–100% with the safety net. 28 tests,
+one per bug class.
+
+**Should we switch the re-assembler to tree-sitter?** None of these bugs were parser
+bugs: they were name-resolution rules, and tree-sitter would need the same ones.
+javalang fails on 1.1% of files (47 of 4,212), mostly decompiled Kotlin that doesn't
+compile anyway. Not worth a rewrite of the most-tested component.
+
+**Lesson.** A sample that's convenient for measuring the model can hide bugs in the
+code around it. The 25 largest classes rarely referenced each other's renamed
+members; whole apps do constantly.
+
+**Code freeze.** `eval-v5`: the full-app numbers (RESULTS.md §0).
+
+---
+
 ## Where things stand
 
-**Final results** ([RESULTS.md](RESULTS.md)), `qwen2.5-coder:32b`, 5 real apps:
+**At scale** ([RESULTS.md](RESULTS.md) §0): every class of 10 real apps, 4,197 classes,
+18,074 scored names, `qwen2.5-coder:32b`, B2:
 
-| | Java (Markor, Aegis) | Mixed (Catima) | Kotlin (Fossify, TODO) |
+| | Java (5 apps) | Mixed (Catima) | Kotlin (4 apps) |
 |---|---|---|---|
-| Semantic similarity (B2) | 0.645, 0.762 | 0.725 | 0.791, 0.811 |
-| Exact match (B2) | 8.0%, 20.5% | 18.2% | 42.7%, 52.9% |
-| Recompilability, raw / safety net | 98.9 / 99.5%, 95.9 / 96.3% | 89.7 / 92.7% | 91.9 / 94.6%, 100 / 100% |
+| Semantic similarity | 0.59–0.73 (mean 0.66) | 0.72 | 0.71–0.80 (mean 0.74) |
+| Exact match | 5–17% (mean 12%) | 20% | 24–42% (mean 34%) |
+| Still compiles, raw / safety net | 65–100% / 86–100% | 87% / 90% | 81–96% / 81–98% |
 
-- AST slicing helps significantly on 2 of 5 apps. SDK anchors show no consistent benefit.
-- Kotlin apps score far higher. Leakage and naming conventions explain part of this,
-  but not all.
+- Ablation (25 largest classes, 5 apps): AST slicing helps significantly on 2 of 5
+  apps; SDK anchors show no consistent benefit.
+- Kotlin apps score far higher, on every pairing. Leakage and naming conventions
+  explain part of it, not all.
 
 **Open items**
-- Per-class rollback in the safety net is coarse (Markor rolls back 85 of 870 renames
-  to fix 2 files). Per-identifier rollback would keep more names.
+- Per-class rollback in the safety net is coarse; per-identifier rollback would keep
+  more names.
+- Taskbar's raw recompilability (65%) is the remaining outlier.
 - `c.d` package/class ambiguity in the re-assembler.
-- Ablation with a weaker model, and more apps per language group.
+- The ablation at full scale, and with a weaker model.
 
 ## Lessons for the presentation
 
@@ -481,3 +551,6 @@ tooling) produced the recompilability numbers.
    a dropped tunnel cost minutes, not GPU-hours.
 7. **Look for confounds before naming a cause.** "Kotlin is easier" was partly
    generated code, naming conventions and string leakage.
+8. **A convenient sample can hide bugs in the code around the model.** The 25-class
+   sample measured the model fine but rarely exercised cross-class renaming; whole
+   apps broke it immediately.

@@ -31,15 +31,15 @@ to a strict JSON schema.
 
 ## Status and results
 
-Complete and evaluated on **five real open-source Android apps** (2 Java, 1 mixed,
-2 Kotlin), each obfuscated with R8 and scored against its `mapping.txt`, using
-`qwen2.5-coder:32b`:
+Complete and evaluated on **every class of 10 real open-source Android apps** (5 Java,
+1 mixed, 4 Kotlin; 4,197 classes, 18,074 scored names), each obfuscated with R8 and
+scored against its `mapping.txt`, using `qwen2.5-coder:32b`:
 
-| | Semantic similarity | Exact match | Still compiles after renaming |
+| | Semantic similarity | Exact match | Still compiles after renaming (with safety net) |
 |---|---|---|---|
-| Java apps | 0.64–0.77 | 7–22% | 96–99% |
-| Mixed app | 0.72 | 18% | 90% (93% with safety net) |
-| Kotlin apps | 0.76–0.81 | 32–53% | 92–100% |
+| Java apps | 0.59–0.73 | 5–17% | 65–100% (86–100%) |
+| Mixed app | 0.72 | 20% | 87% (90%) |
+| Kotlin apps | 0.71–0.80 | 24–42% | 81–96% (81–98%) |
 
 AST slicing helps on some apps (+10 pts exact match on one) but not consistently, and
 SDK anchors show no consistent benefit. Full results: [docs/RESULTS.md](docs/RESULTS.md).

@@ -38,3 +38,30 @@ python tools/summarize_final.py --final <dir>/final --data <dir>/data --out docs
 
 Re-scoring similarity needs `nomic-embed-text` (`tools/score_from_renames.py`).
 Recompiling needs the libraries (`tools/recompile_from_renames.py`).
+
+# Raw data of the full-app evaluation
+
+`full_eval_raw.tar.xz` (2.2 MB) holds the full-app run (RESULTS.md §0: every class
+of 10 apps, B2):
+
+```
+full_eval_raw/
+  <app>/run/renames_B2_r1.json   every proposed rename
+  <app>/run/scores.json          similarity + exact match
+  <app>/run/recompile.json       recompilability, raw and with the safety net
+  <app>/run/skeleton/, <app>/dataset/{classes.dex, mapping.txt}
+                                 only for the 5 apps added in this run (termux,
+                                 simplekeyboard, notally, taskbar, materialfiles);
+                                 the other 5 are in final_eval_raw.tar.xz
+  logs/                          the Unity job logs
+```
+
+To regenerate `docs/full_tables.md`, unpack both archives and lay each app out as
+`<full>/<app>__qwen2_5-coder_32b/` (the JSON files plus `skeleton/`) and
+`<data>/<app>_ds/` (the dataset files), then:
+
+```bash
+python tools/summarize_full.py --full <full> --data <data> --out docs/full_tables.md
+```
+
+Checked: this reproduces `docs/full_tables.md` exactly.
