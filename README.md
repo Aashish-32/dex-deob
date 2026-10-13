@@ -29,9 +29,22 @@ its immediate callers/callees, and anchored with framework references R8 cannot 
 (`android.security.keystore`, `java.net.HttpURLConnection`, …). The LLM is constrained
 to a strict JSON schema.
 
-## Status
+## Status and results
 
-Early scaffold. Stage-by-stage implementation state is tracked in [docs/STATUS.md](docs/STATUS.md).
+Complete and evaluated on **five real open-source Android apps** (2 Java, 1 mixed,
+2 Kotlin), each obfuscated with R8 and scored against its `mapping.txt`, using
+`qwen2.5-coder:32b`:
+
+| | Semantic similarity | Exact match | Still compiles after renaming |
+|---|---|---|---|
+| Java apps | 0.64–0.77 | 7–22% | 96–99% |
+| Mixed app | 0.72 | 18% | 90% (93% with safety net) |
+| Kotlin apps | 0.76–0.81 | 32–53% | 92–100% |
+
+AST slicing helps on some apps (+10 pts exact match on one) but not consistently, and
+SDK anchors show no consistent benefit. Full results: [docs/RESULTS.md](docs/RESULTS.md).
+How we got there: [docs/JOURNEY.md](docs/JOURNEY.md). Implementation state:
+[docs/STATUS.md](docs/STATUS.md).
 
 ## Project layout
 
@@ -48,7 +61,9 @@ dex_deob/                 Python package — the pipeline
   datasets/               R8 mapping.txt parser (ground truth)
 samples/                  Small hand-made inputs for a vertical slice
 tests/                    Unit tests
-docs/                     Status + design notes
+tools/                    Dataset building, ablation runs, offline scoring, report tables
+scripts/                  Final-eval and Unity HPC launch scripts
+docs/                     Results, journey, setup and design notes
 ```
 
 ## Requirements
@@ -56,7 +71,7 @@ docs/                     Status + design notes
 - **Python 3.10+** (developed against 3.14)
 - **JADX** (CLI) — Phase 1 decompiler · https://github.com/skylot/jadx
 - **JDK 17+** (`javac`) — validation/recompile step
-- **Ollama** (optional, for local inference) · https://ollama.com — default model `llama3:8b` (any code-capable model works; set with `--model`)
+- **Ollama** (optional, for local inference) · https://ollama.com — default model `llama3:8b`; the final evaluation used `qwen2.5-coder:32b` on a GPU (any code-capable model works; set with `--model`)
 
 Python deps:
 
@@ -100,7 +115,7 @@ Baselines / context ablation:
 | | Setup |
 |---|---|
 | **B0** | Raw JADX (no renaming) |
-| **B1** | Naïve LLM (whole file in prompt) |
+| **B1** | Naïve LLM (the class alone) |
 | **B2** | AST slicing (class + call graph) |
 | **B3** | + SDK anchors (full pipeline) |
 

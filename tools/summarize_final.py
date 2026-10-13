@@ -127,8 +127,7 @@ def paired_delta_ci(a: dict, b: dict, n_boot: int = 2000, seed: int = 0) -> tupl
     return sum(d) / len(d), boots[int(0.025 * n_boot)], boots[int(0.975 * n_boot)], len(keys)
 
 
-STRING_LITERAL = re.compile(r'"((?:[^"\
-]|\.)*)"')
+STRING_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
 def exact_by_leakage(run_dir: Path, mapping, tag: str) -> dict[str, list[int]]:
