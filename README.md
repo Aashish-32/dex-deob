@@ -43,7 +43,7 @@ Complete and evaluated on **five real open-source Android apps** (2 Java, 1 mixe
 
 AST slicing helps on some apps (+10 pts exact match on one) but not consistently, and
 SDK anchors show no consistent benefit. Full results: [docs/RESULTS.md](docs/RESULTS.md).
-How we got there: [docs/JOURNEY.md](docs/JOURNEY.md). Implementation state:
+How we got there: [docs/JOURNEY.md](docs/JOURNEY.md). Raw data: [results/](results/). Implementation state:
 [docs/STATUS.md](docs/STATUS.md).
 
 ## Project layout
