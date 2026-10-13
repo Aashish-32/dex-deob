@@ -1,6 +1,6 @@
 """Command-line interface.
 
-    python -m dex_deob run   app.apk --out ./out --model qwen2.5-coder:7b
+    python -m dex_deob run   app.apk --out ./out            # qwen2.5-coder:32b by default
     python -m dex_deob slice ./out/skeleton --class a
     python -m dex_deob eval  ./out --mapping mapping.txt
 """
@@ -34,6 +34,7 @@ def _build_config(args: argparse.Namespace) -> Config:
         classpath=getattr(args, "classpath", None),
         verify_compile=getattr(args, "verify_compile", False),
         verbose=args.verbose,
+        fresh=getattr(args, "fresh", False),
     )
 
 
@@ -41,8 +42,15 @@ def _build_config(args: argparse.Namespace) -> Config:
 def cmd_run(args: argparse.Namespace) -> int:
     from .pipeline import Pipeline
 
+    from .phase1_skeleton.jadx_runner import JadxError
+    from .phase2_skin.llm_client import ModelUnavailable
+
     cfg = _build_config(args)
-    renames = Pipeline(cfg).run()
+    try:
+        renames = Pipeline(cfg).run()
+    except (ModelUnavailable, JadxError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(f"Done. {len(renames)} renames. Output in {cfg.skin_dir}")
     print(f"Rename map: {cfg.work_dir / 'renames.json'}")
     return 0
@@ -115,9 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--out", default="out", help="output directory (default: out)")
     common.add_argument("--backend", default="ollama", choices=["ollama", "openai", "echo"])
-    common.add_argument("--model", default="llama3:8b", help="LLM model id")
-    common.add_argument("--num-ctx", type=int, default=8192, dest="num_ctx",
-                        help="model context window in tokens (llama3: 8192; llama3.1:8b: use 24576)")
+    common.add_argument("--model", default="qwen2.5-coder:32b",
+                        help="LLM model id (default: the best model in the evaluation; small local alternative: llama3:8b)")
+    common.add_argument("--num-ctx", type=int, default=32768, dest="num_ctx",
+                        help="model context window in tokens (default 32768; llama3:8b supports 8192, llama3.1:8b 24576)")
     common.add_argument("--api-base", dest="api_base", default=None,
                         help="OpenAI-compatible base URL (e.g. vLLM on Unity: http://localhost:8000/v1)")
     common.add_argument("--min-confidence", type=float, default=0.5, dest="min_confidence")
@@ -142,6 +151,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="javac classpath for the app's libraries, e.g. 'android.jar;@libs.txt'")
     r.add_argument("--verify-compile", action="store_true", dest="verify_compile",
                    help="compiler safety net: roll back renames that break a file (needs --classpath)")
+    r.add_argument("--fresh", action="store_true",
+                   help="start over; by default a rerun with the same input and settings resumes "
+                        "from <out>/work/progress.jsonl")
     r.set_defaults(func=cmd_run)
 
     s = sub.add_parser("slice", parents=[common], help="index decompiled Java and show slices/prompts")

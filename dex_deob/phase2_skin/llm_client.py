@@ -21,6 +21,33 @@ class LLMClient(Protocol):
     def embed(self, text: str) -> list[float]: ...
 
 
+class ModelUnavailable(RuntimeError):
+    """The LLM server can't be reached or doesn't have the requested model."""
+
+
+def check_model(opts: LLMOptions) -> None:
+    """Fail fast, before hours of decompiling and naming, if the Ollama server is
+    unreachable or lacks the model. Other backends are checked on first use."""
+    if opts.backend != "ollama":
+        return
+    import requests
+
+    try:
+        tags = requests.get(f"{opts.host}/api/tags", timeout=15).json()
+    except Exception as exc:  # noqa: BLE001 - any failure means "can't reach it"
+        raise ModelUnavailable(
+            f"Ollama is not reachable at {opts.host} ({exc}). Start it with `ollama serve`, "
+            "or point OLLAMA_HOST at a tunnelled GPU server (docs/UNITY.md).") from exc
+    names = {m.get("name", "") for m in tags.get("models", [])}
+    wanted = {opts.model, opts.model if ":" in opts.model else f"{opts.model}:latest"}
+    if not names & wanted:
+        raise ModelUnavailable(
+            f"Model {opts.model!r} is not on the Ollama server at {opts.host} "
+            f"(available: {', '.join(sorted(names)) or 'none'}). Pull it with `ollama pull {opts.model}` "
+            "(qwen2.5-coder:32b is ~20 GB and needs a GPU to be practical), or use a smaller "
+            "local model: --model llama3:8b --num-ctx 8192.")
+
+
 # --------------------------------------------------------------------------
 class OllamaClient:
     """Local inference via the Ollama HTTP API."""

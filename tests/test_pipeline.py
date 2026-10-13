@@ -324,3 +324,30 @@ def test_enum_constants_not_mistaken_for_same_named_classes(tmp_path):
     dst = tmp_path / "dst"
     Renamer(0.5).apply(tmp_path / "src", dst, renames)
     assert "public enum v { a, b, c, d }" in (dst / "c" / "v.java").read_text(encoding="utf-8")
+
+
+def test_progress_roundtrip_and_stale_runs_ignored(tmp_path):
+    from dex_deob.config import Config
+    from dex_deob.pipeline import Pipeline
+    from dex_deob.types import ClassResult
+
+    apk = tmp_path / "app.dex"
+    apk.write_bytes(b"dex")
+    pipe = Pipeline(Config(out_dir=tmp_path / "out"))
+    progress = tmp_path / "progress.jsonl"
+    key = pipe._run_key(apk)
+    res = ClassResult("com.x.a", [Rename(Identifier(IdentifierKind.FIELD, "b", "com.x.a", private=True), "token", 0.9)])
+    pipe._save_progress(progress, key, res)
+    pipe._save_progress(progress, "other-run", ClassResult("com.x.c", []))
+    with progress.open("a", encoding="utf-8") as f:
+        f.write('{"run": "cut short by a cra')          # partial line from a crash
+
+    done = pipe._load_progress(progress, key)
+    assert list(done) == ["com.x.a"]
+    r = done["com.x.a"].renames[0]
+    assert (r.identifier.kind, r.identifier.name, r.identifier.qualifier, r.identifier.private, r.new_name) == \
+        (IdentifierKind.FIELD, "b", "com.x.a", True, "token")
+
+    # a different model must not reuse this progress
+    other = Pipeline(Config(out_dir=tmp_path / "out", llm=LLMOptions(model="llama3:8b")))
+    assert other._load_progress(progress, other._run_key(apk)) == {}
