@@ -66,9 +66,10 @@ def r_jars(app: Path, module: str, variant: str) -> list[Path]:
     """The generated R.jar (resource IDs) for `variant`. Decompiled code references
     R.string.x etc.; R is never obfuscated, so it belongs on the compile
     classpath like a library. Older AGP: compile_and_runtime_not_namespaced_r_class_jar,
-    newer AGP: compile_r_class_jar."""
+    newer AGP: compile_r_class_jar or compile_and_runtime_r_class_jar."""
     b = app / module / "build" / "intermediates"
-    return sorted({p for pat in ("compile_and_runtime_not_namespaced_r_class_jar", "compile_r_class_jar")
+    return sorted({p for pat in ("compile_and_runtime_not_namespaced_r_class_jar", "compile_r_class_jar",
+                               "compile_and_runtime_r_class_jar")
                    for p in b.glob(f"{pat}/{variant}/**/R.jar")})
 
 
