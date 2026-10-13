@@ -1,12 +1,12 @@
 # Project journey — roadblocks, fixes, and lessons
 
 A chronological record of how the tool went from proposal deck to a working
-pipeline evaluated on a real app: what broke, why, what changed, and what each
+pipeline evaluated on five real apps: what broke, why, what changed, and what each
 episode taught us. Commit hashes point at the change in git history
 (`git show <hash>`). Current results live in [RESULTS.md](RESULTS.md); this file
 is the story behind them.
 
-**Dates:** 6–7 October 2026. **Repo:** github.com/Aashish-32/dex-deob (private).
+**Dates:** 6–13 October 2026. **Repo:** github.com/Aashish-32/dex-deob (private).
 
 ---
 
@@ -32,6 +32,11 @@ is the story behind them.
 | 16 | Real recompilability | Recompile check ran with no libraries (10/310 compiled) | App's 83 library jars on the classpath (SK²Decompile's "headers") |
 | 17 | Renamer on real code | Class renames keyed by simple name; `a` exists in every package | Fully-qualified resolution, collision guard, compiler safety net |
 | 18 | Compile-check audit | javac silently stopped type-checking; numbers inflated | Two-pass compile; planted-error probe test |
+| 19 | More apps + code freeze | javac itself crashed on 4 Aegis files; type-check incomplete | End-of-input sentinel + chunked/bisecting fallback; tag `eval-v3` |
+| 20 | Final runs on Unity | GPU idle while javac ran; cold-start timeouts; Wi-Fi blocked SSH; tunnel drop crashed 3 apps | Recompile offline; lock file; warm-up; saved renames made the crash lossless |
+| 21 | Offline recovery | Local embeddings 2 s/call → hours | Embedding job on a GPU + deduped concurrent embedding: 50 s/app |
+| 22 | Renamer on 5 apps | Enum constants, static members, `this.a.p` chains broke compiles | Role-aware enum/static handling; field-type chains (Catima 86→90%) |
+| 23 | Reading the results | Identical repeats hid sampling uncertainty; confounded language claim | Paired bootstrap CIs; naming-convention and leakage splits |
 
 ---
 
@@ -347,22 +352,115 @@ final results come from `eval-v2`.
 
 ---
 
+## 19. More apps, and a compiler that crashed — `e12d4e8`, `f2e3b7e`, `289ccad`
+
+**Goal.** One TODO app can't support claims about real-world effectiveness, so the
+corpus grew to five apps: Markor and Aegis (Java), Catima (mixed), Fossify Notes and
+TODO (Kotlin). `tools/prepare_real_app.py` turns a cloned app into a dataset (build,
+obfuscate only the app's classes, resolve the Gradle classpath, generate `R.jar`).
+
+**Roadblock.** On Aegis, javac **crashed** (an internal exception, not a compile error)
+on 4 files. After the §18 audit we knew a silent stop inflates the numbers, so
+"javac exited" could no longer be trusted to mean "javac checked everything".
+
+**Fix.** A sentinel file with a deliberate error is compiled *last*. If javac doesn't
+report it, the type-check was incomplete, and the compile is redone in chunks,
+bisecting down to the crashing files, which count as failing. Then the code was frozen
+as tag **`eval-v3`** before the final runs, so later fixes couldn't silently change
+the ablation.
+
+## 20. Running the final evaluation on Unity — `9c990a3` … `8d2ecdd`
+
+Five apps × B0–B3 × 3 repeats with `qwen2.5-coder:32b` at 32k context, on Unity GPUs
+(one job per app group, launched as each GPU came up).
+
+| Problem | Effect | Fix |
+|---|---|---|
+| Each run also compiled the app (~4 min on Aegis, longer with the crash fallback) | GPU sat idle during javac; the timeline overran | `-NoRecompile`: runs save their renames, and recompilability is computed offline later (`tools/recompile_from_renames.py`, checked to give identical numbers) |
+| Two GPU jobs could pick up the same app | Overwritten results | `.running.lock` per app |
+| The first request in a job timed out while the 32B model loaded | One class missing from repeat 1 | Warm-up request, 600 s timeout; repeats missing a class that other repeats have are excluded and marked |
+| Café Wi-Fi blocks SSH port 22 (also when a phone hotspot relays the same Wi-Fi) | Couldn't reach Unity | Run from a different network |
+| SSH tunnel dropped near the end | Markor, Aegis, TODO crashed in the final scoring step, before writing `ablation.json` | Nothing lost: every run had already saved `renames_*.json` (see §21) |
+
+## 21. Recovering offline — `7532508`, `6b638e9`
+
+The crashed apps still had every proposed rename on disk, so the scores could be
+recomputed. `tools/score_from_renames.py` re-scores any run from its saved renames
+and `mapping.txt`.
+
+**Roadblock.** Similarity needs `nomic-embed-text`. Locally (no usable GPU) that's
+**~2 s per embedding**. With thousands of names, re-scoring would take hours, and the
+CPU was also needed for javac.
+
+**Fix.** A small Unity GPU job serving only the embedding model, plus a scorer that
+collects every unique name across an app's runs and embeds each once, 16 requests in
+parallel (the work is network-bound over the tunnel). **50 seconds per app.** The
+recomputed numbers match the in-run ones exactly (same embedding model). Recompilation
+ran locally in parallel.
+
+**Finding: determinism.** At temperature 0 on the GPU, the three repeats of every
+setup were **identical**. The large run-to-run variance in §8 came from scoring ~5
+identifiers on a CPU backend, not from the method.
+
+## 22. The renamer on five apps — `0c73ef4`, `9a29d21`
+
+New apps exposed new re-assembly bugs (each only changes how renames are written back,
+not which names are proposed):
+
+- **Enum constants** whose names matched a same-package class were renamed as that
+  class. Now claimed as members of their enum.
+- **Static members via a class path** (`Foo.bar`, `a.b.c.d`) weren't renamed. Now
+  resolved through the qualifier's class.
+- **Field chains** (`this.a.p` in a listener reaching its activity's field) stopped
+  after the first hop. The renamer now knows each field's declared type and follows
+  the chain.
+
+Raw recompilability: Catima 86.0% → **89.7%**, Markor 97.8% → **98.9%**. The rest
+(e.g. `c.d` when `c` is both a package and a class) is left to the compiler safety net.
+
+## 23. Reading the results honestly — `fa5a249`
+
+Three traps, caught while writing up:
+
+1. **Identical repeats ≠ certainty.** "± 0.000" only says the model is deterministic.
+   The real uncertainty is which identifiers were sampled, so each ablation step is
+   now a paired difference over identifiers with a bootstrap 95% CI. That leaves
+   AST slicing significant on Fossify (+10 pts) and TODO (+2 pts), and SDK anchors
+   inconsistent.
+2. **Naming conventions.** Aegis fields are `_context`-style, so a correct `context`
+   scored as a miss. A convention-free exact match lifts Aegis from 21% to 33%.
+3. **A confounded comparison.** R8 records each class's source file, so we split
+   exact match by `.java`/`.kt` inside each app, and at first read it as "Kotlin wins
+   even inside the same app". But the `.java` classes in the Kotlin apps are generated
+   code (Hilt, Room, ViewBinding), two per app. The only fair case, Catima, shows a
+   small gap (17.6% vs 20.4%). Separately, names visible in string literals
+   (`toString()`) are recovered 1.5–4× more often, but the Kotlin apps stay ahead even
+   without them. So the Java/Kotlin gap is mostly about the apps, not the language.
+
+**Code freeze.** `eval-v3` produced the names; `eval-v4` (re-assembler fixes + offline
+tooling) produced the recompilability numbers.
+
+---
+
 ## Where things stand
 
-**Real-app results so far** (TODO app, 25 most identifier-rich classes):
-- Naming: `llama3.1:8b` @ 24k — similarity **0.749**, exact match **38.2%** (single
-  pilot); `qwen2.5-coder:32b` pilot pending. Examples: `filterTasks`,
-  `taskRepository` exact; `TasksViewModel → TaskViewModel`; `LocalTask → TaskEntity`.
-- Recompilability: **98.3%** raw, **100%** with the compiler safety net.
-- B0–B3 (single run, llama3:8b @ 8k): B1 0.710, B2 0.685, B3 0.685 — but B3 helped
-  anchor-poor classes (+5 pts exact) and hurt anchor-rich ones (−4 pts), which were
-  also the truncated ones (§15).
+**Final results** ([RESULTS.md](RESULTS.md)), `qwen2.5-coder:32b`, 5 real apps:
 
-**Next**
-- Final runs from `eval-v2`: B0–B3 × 3 repeats with the best model, real app + synthetic apps.
-- Rewrite RESULTS.md around the corrected numbers.
-- Quantify how much field exact-match comes from `toString()` string literals.
-- Cancel the Unity job when done (`ssh unity "scancel -n dexdeob-big"`).
+| | Java (Markor, Aegis) | Mixed (Catima) | Kotlin (Fossify, TODO) |
+|---|---|---|---|
+| Semantic similarity (B2) | 0.645, 0.762 | 0.725 | 0.791, 0.811 |
+| Exact match (B2) | 8.0%, 20.5% | 18.2% | 42.7%, 52.9% |
+| Recompilability, raw / safety net | 98.9 / 99.5%, 95.9 / 96.3% | 89.7 / 92.7% | 91.9 / 94.6%, 100 / 100% |
+
+- AST slicing helps significantly on 2 of 5 apps. SDK anchors show no consistent benefit.
+- Kotlin apps score far higher. Leakage and naming conventions explain part of this,
+  but not all.
+
+**Open items**
+- Per-class rollback in the safety net is coarse (Markor rolls back 85 of 870 renames
+  to fix 2 files). Per-identifier rollback would keep more names.
+- `c.d` package/class ambiguity in the re-assembler.
+- Ablation with a weaker model, and more apps per language group.
 
 ## Lessons for the presentation
 
@@ -372,9 +470,14 @@ final results come from `eval-v2`.
    checking (caught only by planting deliberate errors).
 2. **Leakage is subtle.** Decompilers and compilers re-insert original names through
    metadata; an evaluation must actively strip it.
-3. **Small samples lie.** Run-to-run variance exceeded the effect we hoped to show;
-   replicate and report spread.
+3. **Small samples lie, and so do identical repeats.** At n≈5 the noise exceeded the
+   effect; at n in the hundreds with a deterministic model, repeats agree perfectly,
+   but that says nothing about sampling. Test differences over the sampled units.
 4. **Bigger models aren't automatically better** for structured output; disabling
    reasoning mode mattered more than parameter count.
 5. **Real code breaks assumptions** that toy samples never test: lowercase class
    names, 11 MB files, mixed-case collisions, Kotlin synthetics.
+6. **Save intermediate outputs.** Because every run wrote its renames before scoring,
+   a dropped tunnel cost minutes, not GPU-hours.
+7. **Look for confounds before naming a cause.** "Kotlin is easier" was partly
+   generated code, naming conventions and string leakage.
