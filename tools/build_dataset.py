@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,11 +41,25 @@ def _latest(dir_: Path) -> Path:
     return items[-1]
 
 
+def _api_level(name: str) -> float:
+    """'android-36' -> 36, 'android-37.0' -> 37.0, '36.0.0' -> 36; unknown -> 0."""
+    m = re.search(r"(\d+(?:\.\d+)?)", name)
+    return float(m.group(1)) if m else 0.0
+
+
 def _android_jar(sdk: Path) -> Path:
     platforms = sdk / "platforms"
     if not platforms.is_dir():
         sys.exit(f"No platforms installed under {platforms}. Run sdkmanager \"platforms;android-34\".")
-    jar = _latest(platforms) / "android.jar"
+    # The newest platform R8 knows: an R8 older than the platform has no API data
+    # for it and crashes on some classes (seen: build-tools 36 R8 + android-37 on
+    # LibreTorrent, an internal NullPointerException in its API database).
+    r8_level = int(_api_level(_latest(sdk / "build-tools").name)) if (sdk / "build-tools").is_dir() else 10**6
+    usable = [p for p in platforms.iterdir() if p.is_dir() and (p / "android.jar").exists()
+              and int(_api_level(p.name)) <= r8_level]
+    if not usable:
+        sys.exit(f"No platform at or below API {r8_level} (the installed R8's level) under {platforms}.")
+    jar = max(usable, key=lambda p: _api_level(p.name)) / "android.jar"
     if not jar.exists():
         sys.exit(f"android.jar missing at {jar}")
     return jar
