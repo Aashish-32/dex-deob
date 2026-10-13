@@ -311,6 +311,48 @@ def test_static_member_through_class_path_is_renamed(tmp_path):
     assert "c.v.CHECKLIST.ordinal()" in (dst / "x" / "a.java").read_text(encoding="utf-8")
 
 
+def test_bare_static_field_renamed_but_shadowing_local_kept(tmp_path):
+    # JADX writes static fields bare (`if (c == null) c = new b(x)`), and R8 puts
+    # a class named `c` beside a field named `c`. The bare uses must follow the
+    # field's rename; a local of the same name in another method must not.
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "c.java").write_text("class c { }", encoding="utf-8")
+    (root / "b.java").write_text(
+        "class b {\n"
+        "    private static b c;\n"
+        "    static synchronized b a() { if (c == null) { c = new b(); } return c; }\n"
+        "    int d() { int c = 2; return c; }\n"
+        "}", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.FIELD, "c", "b"), "instance", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, renames)
+    out = (dst / "b.java").read_text(encoding="utf-8")
+    assert "private static b instance;" in out
+    assert "if (instance == null) { instance = new b(); } return instance;" in out
+    assert "int c = 2; return c;" in out          # the local is untouched
+
+
+def test_variable_named_like_its_type(tmp_path):
+    # R8's `private final a a;` and `void f(a a)`: the type token must get the
+    # class rename and the variable token the field rename (or stay, for a param).
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "a.java").write_text("class a { }", encoding="utf-8")
+    (root / "k.java").write_text(
+        "class k {\n"
+        "    private final a a;\n"
+        "    k(a a) { this.a = a; }\n"
+        "}", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.CLASS, "a", "a"), "TaskDao", 0.9),
+               Rename(Identifier(IdentifierKind.FIELD, "a", "k"), "taskDao", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, renames)
+    out = (dst / "k.java").read_text(encoding="utf-8")
+    assert "private final TaskDao taskDao;" in out
+    assert "k(TaskDao a) { this.taskDao = a; }" in out
+
+
 def test_enum_constants_not_mistaken_for_same_named_classes(tmp_path):
     # Package `c` has classes `c.c`, `c.d` and an enum `c.v` whose constants are
     # also named c, d. Renaming the classes must not rename the constants.

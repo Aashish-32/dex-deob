@@ -268,7 +268,8 @@ def _ident_len_at(text: str, col: int) -> int:
 
 
 _PUBLIC_TYPE_RE = re.compile(
-    r"\bpublic\s+(?:final\s+|abstract\s+|strictfp\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)"
+    # JADX writes `public final /* synthetic */ class X`: allow comments among the modifiers.
+    r"\bpublic\s+(?:(?:final|abstract|strictfp)\s+|/\*.*?\*/\s*)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)"
 )
 _PKG_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
 _FIRST_TYPE_RE = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)")
