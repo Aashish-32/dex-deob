@@ -61,7 +61,7 @@ def main() -> int:
     ap.add_argument("--dex", required=True, help="input .dex / .apk / .jar")
     ap.add_argument("--mapping", required=True, help="R8 mapping.txt (ground truth)")
     ap.add_argument("--out", default="out/ablation")
-    ap.add_argument("--model", default="llama3:8b")
+    ap.add_argument("--model", default="qwen2.5-coder:32b")
     ap.add_argument("--backend", default="ollama")
     ap.add_argument("--think", dest="think", action="store_true", default=None)
     ap.add_argument("--no-think", dest="think", action="store_false")
@@ -78,7 +78,7 @@ def main() -> int:
     ap.add_argument("--repeats", type=int, default=1,
                     help="run each LLM setup N times; report mean, std, min, max")
     ap.add_argument("--temperature", type=float, default=0.0)
-    ap.add_argument("--num-ctx", type=int, default=8192, dest="num_ctx",
+    ap.add_argument("--num-ctx", type=int, default=32768, dest="num_ctx",
                     help="model context window in tokens (llama3: 8192; llama3.1 / qwen2.5-coder: up to 32k+)")
     ap.add_argument("--jadx", default="jadx")
     ap.add_argument("--javac", default="javac")

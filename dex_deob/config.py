@@ -38,7 +38,9 @@ class ContextOptions:
 @dataclass
 class LLMOptions:
     backend: str = "ollama"         # "ollama" | "openai" | "echo" (offline stub)
-    model: str = "llama3:8b"
+    # Best model in the final evaluation (docs/RESULTS.md §6); needs a GPU to be
+    # practical. For a small local model use --model llama3:8b --num-ctx 8192.
+    model: str = "qwen2.5-coder:32b"
     host: str = field(default_factory=lambda: os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
     # OpenAI-compatible base URL (vLLM on Unity, or api.openai.com). Point this at
     # a tunnelled vLLM endpoint, e.g. http://localhost:8000/v1
@@ -47,7 +49,7 @@ class LLMOptions:
     temperature: float = 0.0        # deterministic naming by default
     # Context window. Ollama defaults to 4096 and silently drops the START of a
     # longer prompt (the class source); real decompiled classes often exceed it.
-    num_ctx: int = 8192
+    num_ctx: int = 32768
     # Per-request timeout. Generous: the first request after a server starts
     # also loads the model onto the GPU (~minutes for a 32B model), and a
     # timed-out request silently drops that class from the run.
@@ -80,6 +82,8 @@ class Config:
     # before renaming but not after (needs classpath).
     verify_compile: bool = False
     verbose: bool = False
+    # Start over instead of resuming from work/progress.jsonl (see Pipeline.run).
+    fresh: bool = False
 
     def __post_init__(self) -> None:
         if self.input_path is not None:
