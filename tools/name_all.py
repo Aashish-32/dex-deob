@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import socket
 import sys
 import time
 from pathlib import Path
@@ -30,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from dex_deob.config import ContextOptions, LLMOptions
 from dex_deob.context.ast_slicer import AstSlicer
 from dex_deob.phase2_skin.llm_client import build_client, recover_class
+
+LOCK_STALE_S = 15 * 60   # far longer than any single class takes
 
 # Same context settings as tools/run_ablation.py.
 SETUPS = {
@@ -52,6 +56,15 @@ def main() -> int:
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    # One run per app at a time: two GPU jobs given the same app would both append
+    # to progress.jsonl. The lock is refreshed after every class; one untouched for
+    # LOCK_STALE_S belongs to a job that died, and is taken over.
+    lock = out / ".running.lock"
+    if lock.exists() and time.time() - lock.stat().st_mtime < LOCK_STALE_S:
+        print(f"[name_all] {out} is being named by another job "
+              f"({lock.read_text(encoding='utf-8').strip()}); skipping", flush=True)
+        return 3
+    lock.write_text(f"pid {os.getpid()} on {socket.gethostname()}", encoding="utf-8")
     skel = out / "skeleton"
     if not skel.exists():
         shutil.copytree(args.skeleton, skel)
@@ -102,11 +115,13 @@ def main() -> int:
             f.write(json.dumps({"setup": args.setup, "model": args.model, "class": fqn,
                                 "identifiers": counts[fqn], "renames": renames}) + "\n")
         done[fqn] = renames
+        lock.touch()
         if i % 10 == 0 or i == len(todo):
             left = (len(todo) - i) * sum(times) / len(times)
             print(f"[name_all] {i}/{len(todo)} named ({sum(times) / len(times):.0f}s/class avg, "
                   f"~{left / 3600:.1f} h left)", flush=True)
 
+    lock.unlink(missing_ok=True)
     if failed:
         print(f"[name_all] {len(failed)} classes failed; rerun to retry them before the final file is written",
               flush=True)
