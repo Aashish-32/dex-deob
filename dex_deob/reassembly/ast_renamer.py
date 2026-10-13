@@ -183,6 +183,51 @@ def rewrite_ast(
             return ts
         return visible.get(ts)          # resolved through this file's package/imports
 
+    def claim_type_named_like(type_node, name: str, pos) -> None:
+        """`private final a a;` / `void f(a a)`: R8 often gives a variable the same
+        letter as its type. The declaration's position is before the type, so
+        claiming the name alone would take the TYPE token, leaving the real name
+        token to be class-renamed in step 3. Claim the type token first, as a
+        type reference."""
+        tn = getattr(type_node, "name", None)
+        if tn and tn.rsplit(".", 1)[-1] == name and "." not in tn:
+            claim(name, pos[0], pos[1], class_map.get(name))
+
+    _scope_nodes = ("MethodDeclaration", "ConstructorDeclaration", "LambdaExpression")
+    _local_cache: dict[int, set[str]] = {}
+
+    def local_names(path) -> set[str]:
+        """Names declared as parameters or locals in the enclosing methods and
+        lambdas (a lambda also sees its enclosing method's locals)."""
+        names: set[str] = set()
+        for p in path:
+            if type(p).__name__ not in _scope_nodes:
+                continue
+            if id(p) not in _local_cache:
+                found: set[str] = set()
+                for _, n in p:
+                    t = type(n).__name__
+                    if t in ("FormalParameter", "InferredFormalParameter", "CatchClauseParameter",
+                             "TryResource") and getattr(n, "name", None):
+                        found.add(n.name)
+                    elif t in ("LocalVariableDeclaration", "VariableDeclaration"):
+                        found.update(d.name for d in n.declarators)
+                _local_cache[id(p)] = found
+            names |= _local_cache[id(p)]
+        return names
+
+    def owner_candidates(path) -> list[str]:
+        """Classes whose fields a bare name can mean, innermost first."""
+        out = []
+        classes = [p for p in path if type(p).__name__ in _CLASS_NODES]
+        for depth in range(len(classes), 0, -1):
+            chain = "$".join(c.name for c in classes[:depth])
+            out.append(f"{package}.{chain}" if package else chain)
+        inner = enclosing_fqn(path)
+        if inner and inner not in out:
+            out.insert(0, inner)
+        return out
+
     # --- 2) walk declarations + references, claiming tokens ---
     handled: set[int] = set()   # reference nodes already resolved as part of a chain
     for path, node in tree:
@@ -248,13 +293,16 @@ def rewrite_ast(
             fm = field_maps.get(enclosing_fqn(path) or "", {})
             if pos:
                 for d in node.declarators:
+                    claim_type_named_like(node.type, d.name, pos)
                     claim(d.name, pos[0], pos[1], fm.get(d.name))
         elif T == "FormalParameter":
             if pos:
+                claim_type_named_like(node.type, node.name, pos)
                 claim(node.name, pos[0], pos[1], None)        # protect param
         elif T == "LocalVariableDeclaration":
             if pos:
                 for d in node.declarators:
+                    claim_type_named_like(node.type, d.name, pos)
                     claim(d.name, pos[0], pos[1], None)        # protect local
         elif T == "MethodInvocation":
             if pos and node.qualifier is not None:
@@ -272,8 +320,20 @@ def rewrite_ast(
                 if node.qualifier is None:                     # this.field (current class)
                     fm = field_maps.get(enclosing_fqn(path) or "", {})
                     claim(node.member, pos[0], pos[1], fm.get(node.member))
-                elif node.qualifier == "":                     # bare local
-                    claim(node.member, pos[0], pos[1], None)
+                elif node.qualifier == "":
+                    # A bare name is a local or parameter when one is declared in
+                    # the enclosing method or lambda, else a field of the enclosing
+                    # class (Java's scoping rule). JADX writes static fields bare
+                    # (`if (c == null) c = new b(ctx)`), so treating every bare
+                    # name as a local left these uses unrenamed while their
+                    # declaration was renamed.
+                    new = None
+                    if node.member not in local_names(path):
+                        for owner in owner_candidates(path):
+                            new = field_maps.get(owner, {}).get(node.member)
+                            if new:
+                                break
+                    claim(node.member, pos[0], pos[1], new)
                 else:
                     fm = field_maps.get(resolve(node.qualifier, path) or "", {})
                     if node.member in fm:
