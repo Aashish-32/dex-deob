@@ -66,7 +66,7 @@ class Renamer:
             elif ident.kind is IdentifierKind.FIELD:
                 consider(field_best.setdefault(ident.qualifier, {}), ident.name, r.new_name, r.confidence)
 
-        from .ast_renamer import file_field_types
+        from .ast_renamer import file_field_types, file_hierarchy
 
         known_fqns: set[str] = set()
         sources: dict[str, str] = {}
@@ -78,10 +78,27 @@ class Renamer:
                 sources[fqn] = src
         # fqn -> {field -> declared type fqn}, for resolving field chains like this.a.p
         field_types: dict[str, dict[str, str]] = {}
+        supers: dict[str, list[str]] = {}
+        declared: dict[str, set[tuple[str, int]]] = {}
+        privates: dict[str, set[str]] = {}
         for fqn, src in sources.items():
             ft = file_field_types(src, known_fqns)
             if ft:
                 field_types[fqn] = ft
+            supers[fqn], declared[fqn], privates[fqn] = file_hierarchy(src, known_fqns)
+
+        groups = _override_groups(supers, declared)
+        # One name per override group (an interface method and every
+        # implementation, a method and its overrides): the most confident
+        # proposal among the members. Named separately they diverge, and the
+        # code no longer overrides (`does not override abstract method`).
+        for group in groups:
+            proposals = [method_best[c][n] for c, n in group if n in method_best.get(c, {})]
+            if not proposals:
+                continue
+            chosen = max(proposals, key=lambda nc: nc[1])
+            for c, n in group:
+                method_best.setdefault(c, {})[n] = chosen
 
         # Class-name collisions within a package (highest confidence wins).
         taken: dict[str, set[str]] = {}
@@ -110,7 +127,15 @@ class Renamer:
                 out[cls] = keep
             return out
 
-        return class_renames, dedupe(method_best), dedupe(field_best), known_fqns, field_types
+        method_maps = dedupe(method_best)
+        # A group renamed in only some of its classes (dropped by a collision in
+        # one) would break the override again: then the whole group keeps its name.
+        for group in groups:
+            names = {method_maps.get(c, {}).get(n) for c, n in group}
+            if len(names) > 1:
+                for c, n in group:
+                    method_maps.get(c, {}).pop(n, None)
+        return class_renames, method_maps, dedupe(field_best), known_fqns, field_types, supers, privates
 
     # ----- single source --------------------------------------------------
     def rewrite_source(self, source: str, mapping: dict[str, str]) -> str:
@@ -170,7 +195,7 @@ class Renamer:
         """Copy ``src_dir`` to ``dst_dir`` with renames applied. Returns the
         number of files written."""
         src_dir, dst_dir = Path(src_dir), Path(dst_dir)
-        class_renames, method_maps, field_maps, known_fqns, field_types = self._project_model(renames, src_dir)
+        class_renames, method_maps, field_maps, known_fqns, field_types, supers, privates = self._project_model(renames, src_dir)
         count = 0
         for java in src_dir.rglob("*.java"):
             rel = java.relative_to(src_dir)
@@ -179,7 +204,7 @@ class Renamer:
             # Primary: scope-aware AST rename. Falls back to a flat rewrite only
             # when the file cannot be parsed - and even then names are resolved
             # per file (own package + imports, own members), never globally.
-            new_source = rewrite_ast(source, class_renames, method_maps, field_maps, known_fqns, field_types)
+            new_source = rewrite_ast(source, class_renames, method_maps, field_maps, known_fqns, field_types, supers, privates)
             if new_source is None:
                 new_source = self.rewrite_source(
                     source, _fallback_map(source, class_renames, method_maps, field_maps, known_fqns))
@@ -273,6 +298,42 @@ _PUBLIC_TYPE_RE = re.compile(
 )
 _PKG_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
 _FIRST_TYPE_RE = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)")
+
+
+def _override_groups(supers: dict[str, list[str]],
+                     declared: dict[str, set[tuple[str, int]]]) -> list[list[tuple[str, str]]]:
+    """Sets of (class fqn, method name) that override one another: a method and
+    the same-name, same-arity method of any app ancestor (superclass or interface,
+    transitively). R8 keeps such methods on one name, so they must get one name."""
+    parent: dict[tuple[str, str, int], tuple[str, str, int]] = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def ancestors(fqn):
+        seen, order, queue = {fqn}, [], list(supers.get(fqn, []))
+        while queue:
+            a = queue.pop(0)
+            if a not in seen:
+                seen.add(a)
+                order.append(a)
+                queue.extend(supers.get(a, []))
+        return order
+
+    for cls, methods in declared.items():
+        anc = ancestors(cls)
+        for name, arity in methods:
+            for a in anc:
+                if (name, arity) in declared.get(a, set()):
+                    parent[find((cls, name, arity))] = find((a, name, arity))
+    members: dict[tuple, list[tuple[str, str]]] = {}
+    for key in list(parent):
+        members.setdefault(find(key), []).append((key[0], key[1]))
+    return [sorted(set(m)) for m in members.values() if len(set(m)) > 1]
 
 
 def _file_fqn(source: str) -> str:

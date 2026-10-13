@@ -353,6 +353,53 @@ def test_variable_named_like_its_type(tmp_path):
     assert "k(TaskDao a) { this.taskDao = a; }" in out
 
 
+def test_override_groups_share_one_name_and_super_calls_follow(tmp_path):
+    # The model named an interface method and its implementation differently,
+    # and named only the superclass side of an override. Each override group
+    # must end up with one name (the most confident), and super.m() must follow.
+    root = tmp_path / "src"
+    (root / "p").mkdir(parents=True)
+    (root / "p" / "f.java").write_text("package p;\npublic interface f { String a(String s); }", encoding="utf-8")
+    (root / "p" / "g.java").write_text(
+        "package p;\npublic class g implements f { public String a(String s) { return s; } }", encoding="utf-8")
+    (root / "p" / "b.java").write_text("package p;\npublic class b { void n() { } }", encoding="utf-8")
+    (root / "p" / "c.java").write_text(
+        "package p;\npublic class c extends b { void n() { super.n(); } void k() { n(); } }", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.METHOD, "a", "p.f"), "formatText", 0.9),
+               Rename(Identifier(IdentifierKind.METHOD, "a", "p.g"), "convert", 0.6),
+               Rename(Identifier(IdentifierKind.METHOD, "n", "p.b"), "initialize", 0.8)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, renames)
+    assert "String formatText(String s);" in (dst / "p" / "f.java").read_text(encoding="utf-8")
+    assert "public String formatText(String s)" in (dst / "p" / "g.java").read_text(encoding="utf-8")
+    sub = (dst / "p" / "c.java").read_text(encoding="utf-8")
+    assert "void initialize() { super.initialize(); }" in sub
+    assert "void k() { initialize(); }" in sub
+
+
+def test_static_call_not_misread_as_class_path_and_private_skipped(tmp_path):
+    # `a.a(x)` is class p.a's static method a, not class `a.a`; and from another
+    # class, `obj.c` means the superclass's accessible c, not the subclass's
+    # private c (R8 reuses the letter).
+    root = tmp_path / "src"
+    for d in ("p", "a"):
+        (root / d).mkdir(parents=True)
+    (root / "a" / "a.java").write_text("package a;\npublic class a { }", encoding="utf-8")
+    (root / "p" / "a.java").write_text("package p;\npublic class a { public static int a(int x) { return x; } }",
+                                       encoding="utf-8")
+    (root / "p" / "s.java").write_text("package p;\npublic class s { int c; }", encoding="utf-8")
+    (root / "p" / "t.java").write_text("package p;\npublic class t extends s { private int c; }", encoding="utf-8")
+    (root / "p" / "u.java").write_text(
+        "package p;\npublic class u { int f(t obj) { return a.a(obj.c); } }", encoding="utf-8")
+    renames = [Rename(Identifier(IdentifierKind.CLASS, "a", "a.a"), "ColorPalette", 0.9),
+               Rename(Identifier(IdentifierKind.CLASS, "a", "p.a"), "Hotp", 0.9),
+               Rename(Identifier(IdentifierKind.FIELD, "c", "p.s"), "count", 0.9),
+               Rename(Identifier(IdentifierKind.FIELD, "c", "p.t"), "cache", 0.9)]
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, renames)
+    assert "return Hotp.a(obj.count);" in (dst / "p" / "u.java").read_text(encoding="utf-8")
+
+
 def test_enum_constants_not_mistaken_for_same_named_classes(tmp_path):
     # Package `c` has classes `c.c`, `c.d` and an enum `c.v` whose constants are
     # also named c, d. Renaming the classes must not rename the constants.

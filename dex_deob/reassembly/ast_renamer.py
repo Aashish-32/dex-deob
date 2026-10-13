@@ -80,6 +80,51 @@ def file_field_types(source: str, known_fqns: set[str]) -> dict[str, str]:
                 out[d.name] = owner
     return out
 
+def _ref_name(t) -> str | None:
+    """Full dotted name of a javalang ReferenceType (`a.b.c` is nested sub_types)."""
+    parts = []
+    while t is not None and getattr(t, "name", None):
+        parts.append(t.name)
+        t = getattr(t, "sub_type", None)
+    return ".".join(parts) or None
+
+
+def file_hierarchy(source: str, known_fqns: set[str]) -> tuple[list[str], set[tuple[str, int]], set[str]]:
+    """For the primary class in `source`: its direct app supertypes (superclass and
+    interfaces that are classes of this app, as fqns), the methods it declares as
+    (name, parameter count), and the names of its private fields and methods.
+    Used to rename overriding methods as one group, and to resolve inherited
+    members the way Java does (a private member isn't visible from other classes)."""
+    if not _HAVE_JAVALANG:
+        return [], set(), set()
+    try:
+        tree = javalang.parse.parse(source)
+    except Exception:
+        return [], set(), set()
+    top = next(iter(tree.types or []), None)
+    if top is None:
+        return [], set(), set()
+    package = tree.package.name if tree.package else ""
+    visible = visible_classes(package, [i.path for i in (tree.imports or []) if not i.wildcard and not i.static],
+                              known_fqns)
+    refs = []
+    ext = getattr(top, "extends", None)
+    refs += ext if isinstance(ext, list) else ([ext] if ext is not None else [])
+    refs += getattr(top, "implements", None) or []
+    supers = []
+    for r in refs:
+        name = _ref_name(r)
+        fqn = name if name in known_fqns else visible.get(name or "")
+        if fqn and fqn not in supers:
+            supers.append(fqn)
+    methods = {(m.name, len(m.parameters or [])) for m in (getattr(top, "methods", None) or [])}
+    private = {m.name for m in (getattr(top, "methods", None) or []) if "private" in (m.modifiers or set())}
+    for f in getattr(top, "fields", None) or []:
+        if "private" in (f.modifiers or set()):
+            private.update(d.name for d in f.declarators)
+    return supers, methods, private
+
+
 def rewrite_ast(
     source: str,
     class_renames: dict[str, str],           # class fqn -> new simple name
@@ -87,6 +132,8 @@ def rewrite_ast(
     field_maps: dict[str, dict[str, str]],   # class fqn -> {old field -> new}
     known_fqns: set[str],                    # every class fqn in the project
     field_types: dict[str, dict[str, str]] | None = None,  # class fqn -> {field -> type fqn}
+    supers: dict[str, list[str]] | None = None,  # class fqn -> direct app superclass/interfaces
+    privates: dict[str, set[str]] | None = None,  # class fqn -> its private member names
 ) -> str | None:
     """Return the rewritten source, or None if the file could not be parsed."""
     if not _HAVE_JAVALANG:
@@ -107,18 +154,63 @@ def rewrite_ast(
     # qualifier in front of each token (for fully-qualified type references).
     name_toks: list[tuple[int, int, str]] = []
     is_dot_preceded: list[bool] = []
+    after_super: list[bool] = []    # `super.member` (javalang gives these no position)
     qualifier_of: list[str] = []
     prev_was_dot = False
+    prev_value = None               # value of the token before the previous one's dot
     chain: list[str] = []          # identifiers of the current a.b.c chain so far
     for tok in all_tokens:
         if isinstance(tok, JLId):
             name_toks.append((tok.position[0], tok.position[1], tok.value))
             is_dot_preceded.append(prev_was_dot)
+            after_super.append(prev_was_dot and prev_value == "super")
             qualifier_of.append(".".join(chain) if prev_was_dot else "")
             chain = (chain if prev_was_dot else []) + [tok.value]
         elif not (isinstance(tok, Separator) and tok.value == "."):
             chain = []
-        prev_was_dot = isinstance(tok, Separator) and tok.value == "."
+        is_dot = isinstance(tok, Separator) and tok.value == "."
+        if not is_dot:
+            prev_value = tok.value
+        prev_was_dot = is_dot
+
+    # --- class hierarchy: members inherited from app superclasses/interfaces ---
+    supers = supers or {}
+    _anc_cache: dict[str, list[str]] = {}
+
+    def ancestors(fqn: str) -> list[str]:
+        if fqn not in _anc_cache:
+            seen, order, queue = {fqn}, [], list(supers.get(fqn, []))
+            while queue:
+                s = queue.pop(0)
+                if s in seen:
+                    continue
+                seen.add(s)
+                order.append(s)
+                queue.extend(supers.get(s, []))
+            _anc_cache[fqn] = order
+        return _anc_cache[fqn]
+
+    privates = privates or {}
+
+    def lookup(table: dict[str, dict[str, str]], owner: str | None, member: str) -> str | None:
+        """A member's rename in `owner` or, when inherited, in its nearest app ancestor.
+        As in Java, a private member of a class other than this file's own is
+        skipped: R8 reuses a private field's letter for an accessible field in a
+        superclass, and from outside `obj.c` means the accessible one."""
+        if not owner:
+            return None
+        for c in [owner, *ancestors(owner)]:
+            if c != top_fqn and member in privates.get(c, ()):
+                continue
+            if member in table.get(c, {}):
+                return table[c][member]
+            if member in privates.get(c, ()):
+                return None          # this file's own private member, not renamed
+        return None
+
+    top_fqn = None
+    if tree.types:
+        top_fqn = f"{package}.{tree.types[0].name}" if package else tree.types[0].name
 
     claimed: set[int] = set()        # token indices already handled (never class-renamed)
     edits: dict[int, str] = {}       # token index -> new value
@@ -133,6 +225,20 @@ def rewrite_ast(
                 if new is not None and new != value:
                     edits[i] = new
                 return
+
+    def claim_member(member: str, qualifier: str, line: int, col: int, new: str | None) -> None:
+        """Claim the `.member` token of `qualifier.member`. A qualified access is
+        positioned at its qualifier, so in `a.a(x)` (class a, method a) a plain
+        claim would take the class token instead of the method."""
+        for i, (l, c, v) in enumerate(name_toks):
+            if i in claimed or v != member or (l, c) < (line, col):
+                continue
+            if is_dot_preceded[i] and qualifier_of[i] == qualifier:
+                claimed.add(i)
+                if new is not None and new != member:
+                    edits[i] = new
+                return
+        claim(member, line, col, new)
 
     def enclosing_fqn(path) -> str | None:
         cls = None
@@ -253,10 +359,10 @@ def rewrite_ast(
                     owner = None
                     continue
                 if st == "MemberReference":
-                    claim(sel.member, spos[0], spos[1], field_maps.get(owner, {}).get(sel.member))
+                    claim(sel.member, spos[0], spos[1], lookup(field_maps, owner, sel.member))
                     owner = (field_types or {}).get(owner, {}).get(sel.member)
                 else:
-                    claim(sel.member, spos[0], spos[1], method_maps.get(owner, {}).get(sel.member))
+                    claim(sel.member, spos[0], spos[1], lookup(method_maps, owner, sel.member))
                     owner = None      # return types are not tracked
             continue
 
@@ -277,6 +383,7 @@ def rewrite_ast(
         elif T == "MethodDeclaration":
             mm = method_maps.get(enclosing_fqn(path) or "", {})
             if pos:
+                claim_type_named_like(node.return_type, node.name, pos)
                 claim(node.name, pos[0], pos[1], mm.get(node.name))
         elif T == "EnumConstantDeclaration":
             # Enum constants are members, like fields. javalang gives them no
@@ -309,17 +416,18 @@ def rewrite_ast(
                 # qualifier "" = implicit this (current class); a name = a receiver
                 # whose type we resolve. (None = chained call, left to the dot guard.)
                 if node.qualifier == "":
-                    mm = method_maps.get(enclosing_fqn(path) or "", {})
-                    claim(node.member, pos[0], pos[1], mm.get(node.member))
+                    claim(node.member, pos[0], pos[1], lookup(method_maps, enclosing_fqn(path), node.member))
                 else:
-                    mm = method_maps.get(resolve(node.qualifier, path) or "", {})
-                    if node.member in mm:
-                        claim(node.member, pos[0], pos[1], mm[node.member])
+                    # Claim the member whenever the receiver's class is known, even
+                    # with no rename: an unclaimed `a.a(...)` (class a, method a) was
+                    # later read as the class path `a.a` and class-renamed.
+                    owner = resolve(node.qualifier, path)
+                    if owner:
+                        claim_member(node.member, node.qualifier, pos[0], pos[1], lookup(method_maps, owner, node.member))
         elif T == "MemberReference":
             if pos:
                 if node.qualifier is None:                     # this.field (current class)
-                    fm = field_maps.get(enclosing_fqn(path) or "", {})
-                    claim(node.member, pos[0], pos[1], fm.get(node.member))
+                    claim(node.member, pos[0], pos[1], lookup(field_maps, enclosing_fqn(path), node.member))
                 elif node.qualifier == "":
                     # A bare name is a local or parameter when one is declared in
                     # the enclosing method or lambda, else a field of the enclosing
@@ -330,14 +438,14 @@ def rewrite_ast(
                     new = None
                     if node.member not in local_names(path):
                         for owner in owner_candidates(path):
-                            new = field_maps.get(owner, {}).get(node.member)
+                            new = lookup(field_maps, owner, node.member)
                             if new:
                                 break
                     claim(node.member, pos[0], pos[1], new)
                 else:
-                    fm = field_maps.get(resolve(node.qualifier, path) or "", {})
-                    if node.member in fm:
-                        claim(node.member, pos[0], pos[1], fm[node.member])
+                    owner = resolve(node.qualifier, path)
+                    if owner:
+                        claim_member(node.member, node.qualifier, pos[0], pos[1], lookup(field_maps, owner, node.member))
 
     # --- imports/package: rename the class segment of `import pkg.Class;`, then
     # protect ALL tokens on package/import lines from step 3. A package segment
@@ -369,6 +477,13 @@ def rewrite_ast(
     for i, (l, c, v) in enumerate(name_toks):
         if i in claimed:
             continue
+        if after_super[i]:
+            # `super.m()` / `super.f`: a member of the class's app superclass chain.
+            if top_fqn:
+                new = lookup(method_maps, top_fqn, v) or lookup(field_maps, top_fqn, v)
+                if new and new != v:
+                    edits[i] = new
+            continue
         if is_dot_preceded[i]:
             qual = qualifier_of[i]
             # Fully-qualified class reference `com.x.pkg.a`: the dotted prefix is
@@ -383,7 +498,7 @@ def rewrite_ast(
             # handlers above never see them.
             owner = qual if qual in known_fqns else visible.get(qual)
             if owner:
-                new = field_maps.get(owner, {}).get(v) or method_maps.get(owner, {}).get(v)
+                new = lookup(field_maps, owner, v) or lookup(method_maps, owner, v)
                 if new and new != v:
                     edits[i] = new
             continue
