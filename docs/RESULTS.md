@@ -21,9 +21,9 @@ How we got here, including the bugs that produced wrong numbers along the way, i
 
 - **Names:** across 10 whole apps, recovered names have semantic similarity
   **0.59–0.80** to the originals, and **5–42%** are exactly right.
-- **Recompilation:** after renaming every class, **65–100%** of the decompiled files
-  that compiled before still compile (8 of 10 apps at 84%+). With the compiler safety
-  net it's **81–100%**.
+- **Recompilation:** after renaming every class, **81–100%** of the decompiled files
+  that compiled before still compile (8 of 10 apps at 84%+). The compiler safety net
+  lifts that to 86–100% on every app except Fossify Notes (81%).
 - **Kotlin apps score much higher than Java apps**: exact match 34% vs 12% (group
   means). It isn't mainly string-literal leakage. On names that appear in no string,
   Kotlin apps still reach 19–38% vs 5–16% for Java. In Catima, the one app with
@@ -43,13 +43,13 @@ app (repeats were identical at temperature 0). The apps:
 - the ablation's five, plus Termux and Simple Keyboard (Java), Taskbar (Java in the
   evaluated module), Notally and Material Files (Kotlin);
 - each app ran on its own Unity GPU (`tools/name_all.py`, resumable per class);
-- recompilation uses the re-assembler at tag `eval-v5`.
+- recompilation uses the re-assembler at tag `eval-v6`.
 
 | App | Lang | Classes | Names scored | Similarity | Exact | Exact, convention-free | Still compiles | With safety net |
 |---|---|---|---|---|---|---|---|---|
 | Simple Keyboard | Java | 182 | 1,373 | 0.594 | 5.2% | 5.3% | 83.7% | 85.5% |
 | Markor | Java | 328 | 2,157 | 0.633 | 8.1% | 11.0% | 91.8% | 95.7% |
-| Taskbar | Java | 222 | 844 | 0.659 | 12.4% | 12.9% | 64.8% | 92.4% |
+| Taskbar | Java | 222 | 844 | 0.659 | 12.4% | 12.9% | 89.0% | 92.4% |
 | Termux | Java | 64 | 316 | 0.679 | 16.5% | 18.0% | 100% | 100% |
 | Aegis | Java | 497 | 2,293 | 0.728 | 16.2% | 29.4% | 84.4% | 87.7% |
 | Catima | Mixed | 239 | 1,089 | 0.717 | 19.7% | 20.8% | 86.8% | 89.7% |
@@ -63,7 +63,7 @@ app (repeats were identical at temperature 0). The apps:
 
 | Group | Apps | Similarity | Exact | Exact, convention-free | Still compiles | With safety net |
 |---|---|---|---|---|---|---|
-| Java | 5 | 0.658 | 11.7% | 15.3% | 84.9% | 92.3% |
+| Java | 5 | 0.658 | 11.7% | 15.3% | 89.8% | 92.3% |
 | Mixed | 1 | 0.717 | 19.7% | 20.8% | 86.8% | 89.7% |
 | Kotlin | 4 | 0.737 | 33.6% | 36.3% | 89.7% | 92.2% |
 
@@ -83,8 +83,10 @@ app (repeats were identical at temperature 0). The apps:
 - **Recompilation is harder at full scale.** Naming every class means far more
   cross-class references: overrides, inherited members, static fields. The first full
   run kept only 43–70% of files compiling and exposed a series of re-assembler bugs
-  (JOURNEY.md §24). After fixing them, 8 of 10 apps keep 84%+ raw. Taskbar (64.8%
-  raw) is the remaining outlier; the safety net recovers it to 92.4%.
+  (JOURNEY.md §24). After fixing them, every app keeps 81%+ raw. The last outlier,
+  Taskbar (65% at first), came from the model naming one constant `default`, a Java
+  keyword: a syntax error in the app's central utility class failed every file using
+  it. Proposed names are now checked against Java's reserved words (JOURNEY.md §25).
 - **Generated code inflates per-class language splits.** In the Kotlin apps, the
   `.java` classes are generated (ViewBinding, Room, Hilt). ViewBinding fields are
   bound via `findViewById(R.id.note_title)`, so their names are nearly given away
@@ -305,7 +307,7 @@ python tools\recompile_from_renames.py --run <final_eval>\<app>__qwen2_5-coder_3
 python tools\summarize_final.py --final <final_eval> --data <dir with <app>_ds> --out docs\final_tables.md
 ```
 
-Full-app evaluation (§0), from tag `eval-v5`:
+Full-app evaluation (§0), from tag `eval-v6`:
 
 ```bash
 # On Unity: one GPU job per app; each runs the model server and the naming in the

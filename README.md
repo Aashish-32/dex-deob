@@ -37,7 +37,7 @@ scored against its `mapping.txt`, using `qwen2.5-coder:32b`:
 
 | | Semantic similarity | Exact match | Still compiles after renaming (with safety net) |
 |---|---|---|---|
-| Java apps | 0.59–0.73 | 5–17% | 65–100% (86–100%) |
+| Java apps | 0.59–0.73 | 5–17% | 84–100% (86–100%) |
 | Mixed app | 0.72 | 20% | 87% (90%) |
 | Kotlin apps | 0.71–0.80 | 24–42% | 81–96% (81–98%) |
 
