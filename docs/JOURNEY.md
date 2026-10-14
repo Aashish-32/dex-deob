@@ -38,6 +38,7 @@ is the story behind them.
 | 22 | Renamer on 5 apps | Enum constants, static members, `this.a.p` chains broke compiles | Role-aware enum/static handling; field-type chains (Catima 86→90%) |
 | 23 | Reading the results | Identical repeats hid sampling uncertainty; confounded language claim | Paired bootstrap CIs; naming-convention and leakage splits |
 | 24 | Every class, 10 apps | Recompilation fell to 43–70%: cross-class renames inconsistent | Seven re-assembler fixes (overrides, inheritance, scoping, visibility): 81–100% |
+| 25 | Taskbar outlier | One name was the keyword `default`; ~40 files failed | Reject Java reserved words: 65% → 89% |
 
 ---
 
@@ -493,7 +494,7 @@ every class exercises cross-class references the sample barely touched:
 | First full-app run | 43% | 67% | 68% | 70% | 70% |
 | After all fixes | **100%** | **92%** | **87%** | **84%** | **81%** |
 
-All ten apps: 65–100% raw (8 of 10 at 84%+), 81–100% with the safety net. 28 tests,
+All ten apps: 81–100% raw after §25's fix, 81–100% with the safety net. 28 tests,
 one per bug class.
 
 **Should we switch the re-assembler to tree-sitter?** None of these bugs were parser
@@ -507,6 +508,27 @@ members; whole apps do constantly.
 
 **Code freeze.** `eval-v5`: the full-app numbers (RESULTS.md §0).
 
+## 25. One keyword sank an app — Taskbar
+
+**Symptom.** After §24, Taskbar was the outlier: only 65% of files still compiled after
+renaming, while a quick diagnostic run claimed 88%.
+
+**Cause.** The model named one constant `default`, a Java keyword. That's a syntax
+error in `TaskbarUtils`, the app's central 1,300-line utility class. The compile check
+correctly sets aside files with syntax errors, so every file that uses
+`TaskbarUtils` (most of the app) failed with "cannot find symbol". One bad name out
+of 1,104 failed ~40 files. The diagnostic's 88% was the §18 trap again: it has no
+syntax pass, so javac never type-checked the files after the error.
+
+**Fix.** Names are checked against Java's reserved words and literals when the
+model's output is parsed, and again in the renamer (which also covers renames saved
+before the check existed). Contextual keywords like `record` stay legal for fields and
+methods, and are rejected only as class names. Taskbar: **65% → 89%** raw; the
+safety net now rolls back 115 renames instead of 315. It was the only keyword in
+18,074 names.
+
+**Code freeze.** `eval-v6`: full-app recompilation numbers.
+
 ---
 
 ## Where things stand
@@ -518,7 +540,7 @@ members; whole apps do constantly.
 |---|---|---|---|
 | Semantic similarity | 0.59–0.73 (mean 0.66) | 0.72 | 0.71–0.80 (mean 0.74) |
 | Exact match | 5–17% (mean 12%) | 20% | 24–42% (mean 34%) |
-| Still compiles, raw / safety net | 65–100% / 86–100% | 87% / 90% | 81–96% / 81–98% |
+| Still compiles, raw / safety net | 84–100% / 86–100% | 87% / 90% | 81–96% / 81–98% |
 
 - Ablation (25 largest classes, 5 apps): AST slicing helps significantly on 2 of 5
   apps; SDK anchors show no consistent benefit.
@@ -528,7 +550,6 @@ members; whole apps do constantly.
 **Open items**
 - Per-class rollback in the safety net is coarse; per-identifier rollback would keep
   more names.
-- Taskbar's raw recompilability (65%) is the remaining outlier.
 - `c.d` package/class ambiguity in the re-assembler.
 - The ablation at full scale, and with a weaker model.
 

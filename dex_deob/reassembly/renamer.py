@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..phase2_skin.schema import is_valid_name
 from ..types import IdentifierKind, Rename
 from .ast_renamer import rewrite_ast
 
@@ -57,7 +58,8 @@ class Renamer:
         field_best: dict[str, dict[str, tuple[str, float]]] = {}
         for r in renames:
             ident = r.identifier
-            if r.confidence < self.confidence_threshold or not ident.qualifier:
+            # Also guards renames saved before the schema rejected reserved words.
+            if r.confidence < self.confidence_threshold or not ident.qualifier or not is_valid_name(r.new_name, ident.kind.value):
                 continue
             if ident.kind is IdentifierKind.CLASS:
                 consider(class_best, ident.qualifier, r.new_name, r.confidence)

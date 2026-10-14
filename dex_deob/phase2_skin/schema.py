@@ -36,6 +36,27 @@ IDENTIFIER_MAP_SCHEMA: dict = {
 
 _NEW_NAME_RE = re.compile(r"^[A-Za-z_$][\w$]*$")
 
+# Java reserved words and literals, which are never valid names. The model once
+# named a constant `default`: one syntax error in a central utility class failed
+# ~40 files that depend on it (Taskbar, docs/JOURNEY.md section 25).
+JAVA_RESERVED = frozenset("""
+    abstract assert boolean break byte case catch char class const continue default do
+    double else enum extends final finally float for goto if implements import instanceof
+    int interface long native new package private protected public return short static
+    strictfp super switch synchronized this throw throws transient try void volatile while
+    true false null _
+""".split())
+# Contextual keywords: legal as field, method or variable names, not as class names.
+JAVA_RESTRICTED_TYPE_NAMES = frozenset({"var", "yield", "record", "sealed", "permits"})
+
+
+def is_valid_name(name: str, kind: str | None = None) -> bool:
+    """A legal Java identifier that isn't a reserved word or literal (nor, for a
+    class, a contextual keyword such as `record`)."""
+    if not _NEW_NAME_RE.match(name) or name in JAVA_RESERVED:
+        return False
+    return not (kind == "class" and name in JAVA_RESTRICTED_TYPE_NAMES)
+
 
 def _extract_json(text: str) -> str:
     """Pull the first balanced JSON object out of a model response.
@@ -86,7 +107,7 @@ def parse_rename_response(
         ident = by_name.get(old)
         if ident is None or not new or new == old:
             continue
-        if not _NEW_NAME_RE.match(new):
+        if not is_valid_name(new, ident.kind.value):
             continue
         rename = Rename(identifier=ident, new_name=new, confidence=max(0.0, min(1.0, conf)))
         if ident.key not in best or rename.confidence > best[ident.key].confidence:

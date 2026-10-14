@@ -43,3 +43,4 @@ Tests: `python -m pytest` (28 passing).
 | `eval-v3` | Naming runs of the final evaluation |
 | `eval-v4` | Ablation recompilability numbers and report tables (re-assembler fixes + offline tooling) |
 | `eval-v5` | Full-app evaluation, every class of 10 apps (more re-assembler fixes, `name_all.py`) |
+| `eval-v6` | Full-app recompilation numbers after rejecting Java reserved words as names |

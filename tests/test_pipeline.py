@@ -400,6 +400,28 @@ def test_static_call_not_misread_as_class_path_and_private_skipped(tmp_path):
     assert "return Hotp.a(obj.count);" in (dst / "p" / "u.java").read_text(encoding="utf-8")
 
 
+def test_reserved_words_are_never_applied(tmp_path):
+    # The model once named a field `default`; one such syntax error in a central
+    # class failed every file depending on it. Reserved words must be rejected at
+    # parse time and by the renamer (for renames saved earlier). Contextual
+    # keywords stay legal for members.
+    ids = [Identifier(IdentifierKind.FIELD, "g3", "c.m"), Identifier(IdentifierKind.FIELD, "h", "c.m"),
+           Identifier(IdentifierKind.CLASS, "m", "c.m")]
+    raw = ('{"renames": [{"old": "g3", "new": "default", "confidence": 1.0},'
+           ' {"old": "h", "new": "record", "confidence": 0.9},'
+           ' {"old": "m", "new": "record", "confidence": 0.9}]}')
+    got = {(r.identifier.name, r.new_name) for r in parse_rename_response(raw, ids)}
+    assert got == {("h", "record")}
+
+    root = tmp_path / "src"
+    (root / "c").mkdir(parents=True)
+    (root / "c" / "m.java").write_text("package c;\npublic class m { public static final String g3 = \"d\"; }",
+                                       encoding="utf-8")
+    dst = tmp_path / "dst"
+    Renamer(0.5).apply(root, dst, [Rename(ids[0], "default", 1.0)])
+    assert "String g3 =" in (dst / "c" / "m.java").read_text(encoding="utf-8")
+
+
 def test_enum_constants_not_mistaken_for_same_named_classes(tmp_path):
     # Package `c` has classes `c.c`, `c.d` and an enum `c.v` whose constants are
     # also named c, d. Renaming the classes must not rename the constants.
