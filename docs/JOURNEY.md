@@ -531,6 +531,60 @@ safety net now rolls back 115 renames instead of 315. It was the only keyword in
 
 ---
 
+## 26. A newer model, and the libraries that vanished — `fab9fc5`, `b458a2c`, `a9c9831`
+
+**Question.** Is `qwen2.5-coder:32b` still the right model? Qwen3.6 (April 2026) and
+Qwen3-Coder had come out since the pilot (RESULTS.md §6). We re-ran the full-app
+evaluation, every class of all 10 apps, with `qwen3.6:27b` and `qwen3-coder:30b`.
+
+**Getting the models onto Unity.** Three things broke before any naming happened:
+- Unity had reorganised its GPU partitions: the old `gpu` partition no longer has
+  L40S/A100 cards, so jobs asking for them sat at `BadConstraints`. Jobs now use
+  `uri-gpu`, `gpu-highvram` and `gpu-preempt-highvram`.
+- Model downloads failed on every node: Ollama's downloader only tried IPv6, which
+  Unity can't route. `scripts/unity_fetch_models.sh` fetches the model files over IPv4
+  with `curl -4` and checks each file's SHA-256.
+- Qwen3.x models are "thinking" models; as in the earlier pilot, their reasoning phase
+  must be off for constrained-JSON output. This is now automatic for qwen3.x.
+
+**Comparing fairly.** The scorer now saves every name's score
+(`per_name_B2_r1.json`), so models are compared **name by name** on exactly the
+identifiers both named, with bootstrap CIs (`tools/compare_models.py`), plus a strict
+score in which a skipped name counts as wrong, so no model looks better by naming less.
+
+**The libraries had vanished.** Recompiling needs each app's ~70–150 library jars. They
+lived only in Gradle's cache, which deletes jars unused for ~30 days, and the first five
+apps' build folders had been in `%TEMP%`, which had been cleared. Even the apps built a
+month ago had lost most jars (Material Files: 142 of 151). A recompile against the
+remaining classpath looked plausible but measured the wrong thing (Material Files: 200
+files "compiling before" instead of 918).
+
+**Fix.** Each app was rebuilt at the commit it was first built from (recovered from the
+session log; now recorded in `dexdeob_apps/APP_COMMITS.txt`). The rebuilt R8 mappings
+differ, because the Android build tools updated R8 (8.10.9 → 9.2.4), but the
+obfuscated datasets aren't rebuilt: only the jar list matters, and it matched exactly,
+every jar name and version, for all 10 apps. All jars were then copied out of Gradle's
+cache into a durable folder (`dexdeob_apps/libs`, 509 MB). Re-running the baseline's
+recompilation reproduced the published numbers exactly, with one exception: Simple
+Keyboard's and Material Files' safety-net values had been computed *before* the
+reserved-word fix (§25), so they were slightly stale (85.5% → 86.2%, 93.6% → 94.3%).
+They're corrected in RESULTS.md §0.
+
+**Faster runs.** `qwen3.6:27b` is a dense model, slower per class than the
+mixture-of-experts `qwen3-coder:30b`. Material Files alone was heading for 3+ hours on
+one GPU. `name_all.py --shard i/n` splits one app across many GPU jobs (round-robin by
+class size, per-shard progress files; the last shard to finish writes the result).
+Material Files then finished in ~35 minutes on 10 GPUs. Jobs now ask for H100/A100
+first.
+
+**Result** (RESULTS.md §9). `qwen3.6:27b`: **+9.5 points** exact match over
+`qwen2.5-coder:32b` on 18,066 paired names (CI +8.9 to +10.0), better on 9 of 10 apps,
+with no loss in recompilation. Its confidence is meaningful: names it rates ≥ 0.95 are
+51% exactly right, against 26% for the old model's. `qwen3-coder:30b`: +1.5 points.
+`qwen3.6:27b` is now the default model.
+
+---
+
 ## Where things stand
 
 **At scale** ([RESULTS.md](RESULTS.md) §0): every class of 10 real apps, 4,197 classes,
@@ -546,12 +600,17 @@ safety net now rolls back 115 renames instead of 315. It was the only keyword in
   apps; SDK anchors show no consistent benefit.
 - Kotlin apps score far higher, on every pairing. Leakage and naming conventions
   explain part of it, not all.
+- **Model:** `qwen3.6:27b` beats `qwen2.5-coder:32b` by +9.5 points exact match on the
+  same names and is now the default (RESULTS.md §9). Its confidence works as a filter.
 
 **Open items**
 - Per-class rollback in the safety net is coarse; per-identifier rollback would keep
   more names.
 - `c.d` package/class ambiguity in the re-assembler.
-- The ablation at full scale, and with a weaker model.
+- The ablation at full scale, and with `qwen3.6:27b`.
+- Memorization: `qwen3.6:27b`'s biggest gain is on Google's `architecture-samples`
+  (TODO); a time-split check (classes written after the model's training cutoff)
+  would settle how much is recall.
 
 ## Lessons for the presentation
 
@@ -575,3 +634,9 @@ safety net now rolls back 115 renames instead of 315. It was the only keyword in
 8. **A convenient sample can hide bugs in the code around the model.** The 25-class
    sample measured the model fine but rarely exercised cross-class renaming; whole
    apps broke it immediately.
+9. **Keep everything a measurement depends on.** The renames and mappings were
+   archived, but the library jars lived in a cache that expires. Recompilation became
+   unreproducible within a month, and a recompile against the partial classpath gave
+   plausible but wrong numbers.
+10. **Newer beats "specialised".** The newer general model (`qwen3.6:27b`) beat both
+    code-specialised models by a wide margin.

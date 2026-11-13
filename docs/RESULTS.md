@@ -13,6 +13,9 @@ There are two evaluations:
 2. **The ablation (§1–§8): the 25 largest classes of 5 apps**, setups B0–B3 × 3
    repeats. This answers "which parts of the context pipeline help?". Tables:
    [final_tables.md](final_tables.md).
+3. **Model comparison (§9): the full-app evaluation repeated with newer models.**
+   `qwen3.6:27b` is clearly better and is now the tool's default model. Full tables:
+   [model_comparison.md](model_comparison.md).
 
 How we got here, including the bugs that produced wrong numbers along the way, is in
 [JOURNEY.md](JOURNEY.md).
@@ -33,6 +36,11 @@ How we got here, including the bugs that produced wrong numbers along the way, i
   three Java/mixed apps its effect is within ±1 pt. SDK anchors (B3) show **no
   consistent benefit**, and on Fossify they cancel the slicing gain. So the context
   pipeline *can* help, but not reliably across apps.
+- **A newer model helps a lot.** On the same 18,066 names, `qwen3.6:27b` gets
+  **+9.5 points** more exactly right than `qwen2.5-coder:32b` (95% CI +8.9 to +10.0;
+  significant on 9 of 10 apps), with no loss in recompilation. Its confidence is also
+  meaningful: the half of its names it rates ≥ 0.95 are **51%** exactly right. The newer
+  *coder* model, `qwen3-coder:30b`, gains only +1.5 points (§9).
 
 ## 0. At scale: every class of 10 apps
 
@@ -47,25 +55,28 @@ app (repeats were identical at temperature 0). The apps:
 
 | App | Lang | Classes | Names scored | Similarity | Exact | Exact, convention-free | Still compiles | With safety net |
 |---|---|---|---|---|---|---|---|---|
-| Simple Keyboard | Java | 182 | 1,373 | 0.594 | 5.2% | 5.3% | 83.7% | 85.5% |
+| Simple Keyboard | Java | 182 | 1,373 | 0.594 | 5.2% | 5.3% | 83.7% | 86.2% |
 | Markor | Java | 328 | 2,157 | 0.633 | 8.1% | 11.0% | 91.8% | 95.7% |
 | Taskbar | Java | 222 | 844 | 0.659 | 12.4% | 12.9% | 89.0% | 92.4% |
 | Termux | Java | 64 | 316 | 0.679 | 16.5% | 18.0% | 100% | 100% |
 | Aegis | Java | 497 | 2,293 | 0.728 | 16.2% | 29.4% | 84.4% | 87.7% |
 | Catima | Mixed | 239 | 1,089 | 0.717 | 19.7% | 20.8% | 86.8% | 89.7% |
 | Notally | Kotlin | 341 | 1,282 | 0.709 | 24.3% | 28.2% | 95.7% | 95.7% |
-| Material Files | Kotlin | 1,886 | 7,181 | 0.722 | 31.1% | 32.4% | 91.9% | 93.6% |
+| Material Files | Kotlin | 1,886 | 7,181 | 0.722 | 31.1% | 32.4% | 91.9% | 94.3% |
 | TODO (Compose) | Kotlin | 308 | 700 | 0.720 | 37.4% | 39.7% | 90.0% | 98.3% |
 | Fossify Notes | Kotlin | 130 | 839 | 0.798 | 41.5% | 44.9% | 81.1% | 81.1% |
 
 "Still compiles" counts files that compiled before renaming (Material Files: 918 of
-1,891 decompiled files; Fossify: 37 of 131).
+1,891 decompiled files; Fossify: 37 of 131). The safety-net values for Simple Keyboard
+and Material Files were corrected on 2026-11-13 (85.5% → 86.2%, 93.6% → 94.3%): they had
+been computed before the reserved-word fix, and re-running every app reproduced all
+other values exactly (JOURNEY.md §26).
 
 | Group | Apps | Similarity | Exact | Exact, convention-free | Still compiles | With safety net |
 |---|---|---|---|---|---|---|
-| Java | 5 | 0.658 | 11.7% | 15.3% | 89.8% | 92.3% |
+| Java | 5 | 0.658 | 11.7% | 15.3% | 89.8% | 92.4% |
 | Mixed | 1 | 0.717 | 19.7% | 20.8% | 86.8% | 89.7% |
-| Kotlin | 4 | 0.737 | 33.6% | 36.3% | 89.7% | 92.2% |
+| Kotlin | 4 | 0.737 | 33.6% | 36.3% | 89.7% | 92.3% |
 
 **What changes at full scale.**
 
@@ -273,6 +284,7 @@ Single runs on two apps, used to pick the naming model (scorer as in the final e
 
 The larger code model with the larger context was best on both apps, so all final runs
 use it. Context size matters partly because Markor's large classes are truncated at 8k.
+§9 later compares it against newer models on every class of all 10 apps.
 
 ## 7. Threats to validity
 
@@ -285,8 +297,13 @@ use it. Context size matters partly because Markor's large classes are truncated
 - **Open-source apps may be in the model's training data.** The model could have seen
   these apps' original source during pretraining. We can't rule that out, so absolute
   exact-match numbers may be optimistic; comparisons between setups are less affected.
-- **One model.** The ablation may come out differently with a weaker model, which
-  could benefit more from extra context.
+- **One model for the ablation.** It may come out differently with a weaker model,
+  which could benefit more from extra context. §9 compares models on the full-app
+  evaluation, but the B0–B3 ablation was not re-run with `qwen3.6:27b`.
+- **A newer model may have memorized more.** `qwen3.6:27b`'s largest gain is on TODO,
+  Google's widely copied `architecture-samples` app. Leaving TODO out barely changes the
+  result (+8.9 instead of +9.5 points), and the gain holds on names that appear in no
+  string literal, but memorization of popular open-source code can't be ruled out.
 - **Our obfuscation, not the apps' own.** A stock release build keeps most app class
   names (Hilt/Compose keep rules), so we obfuscate the compiled classes with minimal
   rules. Real-world obfuscation is usually *weaker* than this.
@@ -316,6 +333,56 @@ sbatch --export=ALL,APPS="markor" scripts/unity_name_all.sbatch
 # Locally: recompilation, then the tables
 python tools/recompile_from_renames.py --run <full_eval>/<app>__qwen2_5-coder_32b --classpath "<android.jar>;@<app>_ds_libs.txt" --only B2_r1
 python tools/summarize_full.py --full <full_eval> --data <dir with <app>_ds> --out docs/full_tables.md
+```
+
+## 9. Does a newer model help?
+
+**Setup.** The full-app evaluation (§0) repeated with two newer Qwen models: every
+class of all 10 apps, B2, temperature 0, same prompts, scorer and re-assembler. All
+three models were recompiled against the same library jars. Each model named almost
+exactly the same identifiers (coverage ≥ 98.5%), so the comparison is **paired**:
+per-name differences on the 18,066 names all models named, with 95% bootstrap CIs.
+
+| App | Lang | Exact, qwen2.5-coder:32b | Exact, qwen3.6:27b | Difference (95% CI) | Still compiles, 2.5 → 3.6 |
+|---|---|---|---|---|---|
+| Simple Keyboard | Java | 5.2% | 9.1% | **+3.9** [+2.5, +5.5] | 83.7% → 82.4% |
+| Markor | Java | 8.1% | 11.0% | **+2.9** [+1.7, +4.0] | 91.8% → 91.3% |
+| Taskbar | Java | 12.4% | 18.3% | **+4.9** [+2.8, +6.8] | 89.0% → 87.6% |
+| Termux | Java | 16.5% | 16.8% | +0.3 [−3.5, +3.8] | 100% → 100% |
+| Aegis | Java | 16.2% | 22.4% | **+6.2** [+4.8, +7.5] | 84.4% → 84.4% |
+| Catima | Mixed | 19.7% | 34.4% | **+14.7** [+12.2, +17.3] | 86.8% → 89.0% |
+| Notally | Kotlin | 24.3% | 38.1% | **+13.8** [+11.3, +16.4] | 95.7% → 99.1% |
+| Material Files | Kotlin | 31.1% | 42.2% | **+11.1** [+10.2, +12.1] | 91.9% → 89.5% |
+| TODO (Compose) | Kotlin | 37.4% | 61.0% | **+23.6** [+19.9, +27.3] | 90.0% → 86.7% |
+| Fossify Notes | Kotlin | 41.5% | 55.2% | **+13.6** [+10.5, +16.7] | 81.1% → 86.5% |
+| **All 10 apps (pooled)** | | | | **+9.5** [+8.9, +10.0] | mean 89.4% → 89.6% |
+
+- **`qwen3.6:27b` is better on 9 of 10 apps** (Termux, the smallest app, is a tie). The
+  gain is largest on Kotlin apps (group mean 33.6% → 49.1%) but real on Java too
+  (11.7% → 15.3%). Similarity rises everywhere (+4.6 points pooled).
+- **It's not just copying strings.** On names that appear in no string literal,
+  exact match rises from 19.6% to 28.6%.
+- **It's not one famous app.** Without TODO, the pooled gain is +8.9 [+8.3, +9.5].
+- **Recompilation is unchanged** (mean 89.4% → 89.6% raw, 92.1% → 92.4% with the
+  safety net): better names don't break more code.
+- **Its confidence means something.** When `qwen2.5-coder:32b` says 1.0, it is right
+  28% of the time; `qwen3.6:27b` at 1.0 is right 85% of the time. Keeping only names
+  rated ≥ 0.95 keeps half of `qwen3.6`'s names, and 51% of those are exactly right
+  (vs 14% for the rest). This makes the confidence usable as a filter for an analyst.
+- **The newer coder model barely helps.** `qwen3-coder:30b` (a mixture-of-experts model
+  with ~3B active parameters) gains only +1.5 points [+1.0, +2.0] and is not used
+  further.
+
+`qwen3.6:27b` is now the default model. Everything else, per kind, per language,
+agreement between models and the full calibration table, is in
+[model_comparison.md](model_comparison.md).
+
+```bash
+# Unity: name all 10 apps with a model, ~150 classes per GPU job (sharded)
+bash scripts/unity_compare_models.sh "qwen3.6:27b"
+# Locally: recompile against the frozen library jars, then compare
+python tools/recompile_from_renames.py --run <full_eval>/<app>__qwen3_6_27b --classpath "<android.jar>;@<app>_frozen_libs.txt" --only B2_r1 --out-name recompile_cmp.json
+python tools/compare_models.py --full <full_eval> --models qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b --exclude "TODO (Compose)"
 ```
 
 ---

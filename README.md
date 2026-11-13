@@ -41,6 +41,9 @@ scored against its `mapping.txt`, using `qwen2.5-coder:32b`:
 | Mixed app | 0.72 | 20% | 87% (90%) |
 | Kotlin apps | 0.71–0.80 | 24–42% | 81–96% (81–98%) |
 
+Those numbers are for `qwen2.5-coder:32b`. The newer **`qwen3.6:27b` (now the
+default)** gets **+9.5 points** more names exactly right on the same names, with no
+loss in recompilation, and its confidence scores are meaningful enough to filter on.
 AST slicing helps on some apps (+10 pts exact match on one) but not consistently, and
 SDK anchors show no consistent benefit. Full results: [docs/RESULTS.md](docs/RESULTS.md).
 How we got there: [docs/JOURNEY.md](docs/JOURNEY.md). Raw data: [results/](results/). Implementation state:
@@ -71,7 +74,7 @@ docs/                     Results, journey, setup and design notes
 - **Python 3.10+** (developed against 3.14)
 - **JADX** (CLI) — Phase 1 decompiler · https://github.com/skylot/jadx
 - **JDK 17+** (`javac`) — validation/recompile step
-- **Ollama** (optional, for local inference) · https://ollama.com — default model `llama3:8b`; the final evaluation used `qwen2.5-coder:32b` on a GPU (any code-capable model works; set with `--model`)
+- **Ollama** (optional, for local inference) · https://ollama.com — default model `qwen3.6:27b` (needs a ~24 GB+ GPU; small local alternative: `llama3:8b`) (any code-capable model works; set with `--model`)
 
 Python deps:
 
@@ -91,7 +94,7 @@ reasoning model's thinking with `--no-think`.
 ## Quick start
 
 ```bash
-# 1. De-obfuscate an APK/JAR/DEX end to end (default model: qwen2.5-coder:32b, 32k context)
+# 1. De-obfuscate an APK/JAR/DEX end to end (default model: qwen3.6:27b, 32k context)
 python -m dex_deob run path/to/app.apk --out ./out
 
 #    ...with the compiler safety net (needs the app's libraries on the classpath)
@@ -115,7 +118,8 @@ formatting and parameter/local-variable names aren't recoverable, and Kotlin app
 come back as Java.
 
 **Long runs.** The model names one class at a time: about 30–45 s per large class
-with `qwen2.5-coder:32b` on a GPU (measured in the evaluation), so a whole app can take
+with a 27–32B model on a GPU (measured in the evaluation; ~5–10 s on average over all
+classes), so a whole app can take
 hours, and far longer on a CPU. Use `--max-classes N` to name only the N
 classes with the most obfuscated identifiers. Progress is printed per class with a
 time estimate and saved as it goes. If a run is interrupted, rerun the same command
