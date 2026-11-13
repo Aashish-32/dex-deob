@@ -100,6 +100,9 @@ def main() -> int:
     ap.add_argument("--full", required=True)
     ap.add_argument("--models", nargs="+", required=True, help="model tags; the first is the baseline")
     ap.add_argument("--labels", nargs="+", help="display names, same order as --models")
+    ap.add_argument("--exclude", nargs="*", default=[],
+                    help="app display names to leave out of an extra pooled row (robustness check, "
+                         "e.g. an app the model may have memorized)")
     ap.add_argument("--out", default="docs/model_comparison.md")
     args = ap.parse_args()
     full, models = Path(args.full), args.models
@@ -181,19 +184,25 @@ def main() -> int:
         mm = lambda k: (st.mean(r[k] for r in rs if r[k] is not None) if any(r[k] is not None for r in rs) else None)
         L.append(f"| {label[m]} | {mm('similarity'):.3f} | {pct(mm('exact'))} | {pct(mm('exact_strict'))} | "
                  f"{pct(mm('recompile_raw'))} | {pct(mm('recompile_safety_net'))} |")
-    for m in models[1:]:
-        L += ["", f"## 3. {label[m]} minus {label[base]}, paired on names both named", "",
+    for idx, m in enumerate(models[1:]):
+        L += ["", f"## 3{'abcdefgh'[idx]}. {label[m]} minus {label[base]}, paired on names both named", "",
               "Percentage points, 95% bootstrap CI. Bold: the CI excludes zero.", "",
               "| App | Lang | Names | Δ exact | 95% CI | Δ similarity ×100 | 95% CI |", "|---|---|---|---|---|---|---|"]
-        all_de, all_ds = [], []
+        all_de, all_ds, ex_de, ex_ds = [], [], [], []
         for name, group, n, (e, elo, ehi), (s, slo, shi), de, ds in paired_all[m]:
             all_de += de; all_ds += ds
+            if name not in args.exclude:
+                ex_de += de; ex_ds += ds
             b = lambda v, lo, hi: f"**{sgn(v)}**" if lo > 0 or hi < 0 else sgn(v)
             L.append(f"| {name} | {group} | {n:,} | {b(e, elo, ehi)} | [{sgn(elo)}, {sgn(ehi)}] | "
                      f"{b(s, slo, shi)} | [{sgn(slo)}, {sgn(shi)}] |")
         (e, elo, ehi), (s, slo, shi) = boot_ci(all_de), boot_ci(all_ds)
         L.append(f"| **All apps (pooled)** | | {len(all_de):,} | **{sgn(e)}** | [{sgn(elo)}, {sgn(ehi)}] | "
                  f"**{sgn(s)}** | [{sgn(slo)}, {sgn(shi)}] |")
+        if args.exclude:
+            (e, elo, ehi), (s, slo, shi) = boot_ci(ex_de), boot_ci(ex_ds)
+            L.append(f"| **Pooled without {', '.join(args.exclude)}** | | {len(ex_de):,} | **{sgn(e)}** | "
+                     f"[{sgn(elo)}, {sgn(ehi)}] | **{sgn(s)}** | [{sgn(slo)}, {sgn(shi)}] |")
         a = agree[m]
         tot = sum(n for _, _, n, *_ in paired_all[m])
         L += ["", f"Agreement with {label[base]}: same name on {a[0] / tot:.1%} of names. Both right {a[1] / tot:.1%}, "
@@ -225,6 +234,14 @@ def main() -> int:
         cal, ece = calibration(allnames[m])
         cells = {(lo, hi): f"{acc:.0%} (n={n:,})" for lo, hi, n, conf, acc in cal}
         L.append(f"| {label[m]} | " + " | ".join(cells.get(b, "—") for b in BINS) + f" | {ece:.2f} |")
+    L += ["", "Using confidence as a filter: keep only names with confidence ≥ 0.95.", "",
+          "| Model | Names kept | Exact match on kept names | Exact match on the rest |", "|---|---|---|---|"]
+    for m in models:
+        rs = [r for r in allnames[m] if r["confidence"] is not None]
+        hi = [r for r in rs if r["confidence"] >= 0.95]
+        lo = [r for r in rs if r["confidence"] < 0.95]
+        acc = lambda xs: st.mean(float(r["new"] == r["truth"]) for r in xs) if xs else 0.0
+        L.append(f"| {label[m]} | {len(hi) / len(rs):.0%} ({len(hi):,}) | {acc(hi):.1%} | {acc(lo):.1%} |")
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

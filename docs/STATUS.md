@@ -34,7 +34,7 @@ Tests: `python -m pytest` (28 passing).
    names, so evaluation obfuscates the app's compiled classes under minimal rules
    (docs/REALAPPS.md). On arbitrary APKs the tool still runs, but only
    recompilability can be measured.
-5. **Evaluation scope.** One model; ten apps at full scale, five in the ablation (25 classes each). See RESULTS.md §7.
+5. **Evaluation scope.** Three models compared at full scale (RESULTS.md §9; `qwen3.6:27b` best and now the default), the ablation with one; ten apps at full scale, five in the ablation (25 classes each). See RESULTS.md §7.
 
 ## Code freezes
 

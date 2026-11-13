@@ -65,3 +65,36 @@ python tools/summarize_full.py --full <full> --data <data> --out docs/full_table
 ```
 
 Checked: this reproduces `docs/full_tables.md` exactly.
+
+Note: the recompile values for Simple Keyboard and Material Files in this archive
+predate the reserved-word fix; the corrected ones (RESULTS.md §0) are in
+`model_comparison_raw.tar.xz` as `recompile_cmp.json`.
+
+# Raw data of the model comparison
+
+`model_comparison_raw.tar.xz` (0.9 MB) holds RESULTS.md §9: the full-app evaluation
+for `qwen2.5-coder:32b`, `qwen3.6:27b` and `qwen3-coder:30b`.
+
+```
+model_comparison_raw/
+  full_eval/<app>__<model>/
+    renames_B2_r1.json           every proposed rename, with the model's confidence
+    per_name_B2_r1.json          every scored name: predicted, true, similarity
+    scores.json                  similarity + exact match
+    recompile_cmp.json           recompilability against the frozen library jars
+    recompile_eval_v6_orig.json  (baseline only) the eval-v6 file it replaced
+  libs_lists/APP_COMMITS.txt     the exact commit of every app
+  libs_lists/<app>_frozen_libs.txt  the library jars javac used (copied out of the
+                                 Gradle cache into dexdeob_apps/libs; the jars
+                                 themselves, 509 MB, are not in the repo)
+  recompile_cmp.sh, freeze_libs.py, rebuild_*.sh   how the libraries were restored
+```
+
+The skeletons are in the two archives above. To regenerate `docs/model_comparison.md`,
+lay each run out as `<full>/<app>__<model>/` with the JSON files plus `skeleton/`
+(copied from the baseline's run), then:
+
+```bash
+python tools/compare_models.py --full <full> --models qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b \
+    --labels qwen2.5-coder:32b qwen3.6:27b qwen3-coder:30b --exclude "TODO (Compose)"
+```
