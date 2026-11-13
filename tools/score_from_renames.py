@@ -10,7 +10,8 @@ For speed, every unique name needed across ALL this app's runs is embedded once,
 concurrently (the work is network-bound over the SSH tunnel to the GPU), then each
 run's similarity is computed from that cache with no further model calls.
 
-Writes <run_dir>/scores.json: one row per saved run.
+Writes <run_dir>/scores.json: one row per saved run, and per_name_<run>.json: every
+scored identifier with its predicted name, true name and similarity.
 
     python tools/score_from_renames.py --run %TEMP%/final_eval/markor__qwen2_5-coder_32b \
         --mapping %TEMP%/markor_ds/mapping.txt --host http://localhost:11445
@@ -55,7 +56,14 @@ def main() -> int:
         setup, rep = m.group(1), int(m.group(2) or 1)
         entries = [(r["class"], r["kind"], r["old"], r["new"]) for r in json.loads(rf.read_text(encoding="utf-8"))]
         pairs, missing, synthetic = ground_truth_pairs(entries, mapping)
-        run_pairs[rf.stem] = (setup, rep, entries, pairs, missing, synthetic)
+        # The same resolution, one entry at a time, keeps each pair's identifier key
+        # for the per-name file (paired comparisons across models or setups).
+        keyed = []
+        for e in entries:
+            p, _, _ = ground_truth_pairs([e], mapping)
+            if p:
+                keyed.append(((e[0], e[1], e[2]), *p[0]))
+        run_pairs[rf.stem] = (setup, rep, entries, pairs, missing, synthetic, keyed)
         for pred, truth in pairs:
             if pred != truth:                 # exact matches score 1.0 without embedding
                 needed.add(pred); needed.add(truth)
@@ -69,7 +77,10 @@ def main() -> int:
             emb[name] = vec
 
     rows = []
-    for stem, (setup, rep, entries, pairs, missing, synthetic) in run_pairs.items():
+    for stem, (setup, rep, entries, pairs, missing, synthetic, keyed) in run_pairs.items():
+        per_name = [{"class": k[0], "kind": k[1], "old": k[2], "new": p, "truth": t,
+                     "sim": 1.0 if p == t else round(_cosine(emb[p], emb[t]), 4)} for k, p, t in keyed]
+        (run / f"per_name_{stem.removeprefix('renames_')}.json").write_text(json.dumps(per_name), encoding="utf-8")
         if pairs:
             sims = [1.0 if p == t else _cosine(emb[p], emb[t]) for p, t in pairs]
             sim = sum(sims) / len(sims)

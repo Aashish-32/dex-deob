@@ -44,6 +44,9 @@ def main() -> int:
     ap.add_argument("--classpath", required=True)
     ap.add_argument("--javac", default="javac")
     ap.add_argument("--only", help="comma-separated run tags to process, e.g. B1_r2,B2_r2,B3_r2")
+    ap.add_argument("--out-name", default="recompile.json", dest="out_name",
+                    help="output file in the run dir (keep an earlier recompile.json, e.g. when "
+                         "re-running against a different classpath)")
     args = ap.parse_args()
 
     run = Path(args.run)
@@ -93,8 +96,8 @@ def main() -> int:
         shutil.rmtree(raw_dir, ignore_errors=True)
         shutil.rmtree(ver_dir, ignore_errors=True)
 
-    (run / "recompile.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-    print(f"wrote {run / 'recompile.json'}")
+    (run / args.out_name).write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(f"wrote {run / args.out_name}")
     return 0
 
 

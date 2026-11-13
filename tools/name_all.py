@@ -52,6 +52,8 @@ def main() -> int:
     ap.add_argument("--num-ctx", type=int, default=32768, dest="num_ctx")
     ap.add_argument("--host", default="http://localhost:11434")
     ap.add_argument("--backend", default="ollama", help="echo = offline stub, for testing")
+    ap.add_argument("--no-think", action="store_true", dest="no_think",
+                    help="disable the reasoning phase of thinking models (qwen3, qwen3.5/3.6)")
     args = ap.parse_args()
 
     out = Path(args.out)
@@ -91,7 +93,8 @@ def main() -> int:
     print(f"[name_all] {len(targets)} classes; {len(done)} already done; {len(todo)} to name", flush=True)
 
     client = build_client(LLMOptions(backend=args.backend, model=args.model, num_ctx=args.num_ctx,
-                                     host=args.host, temperature=0.0))
+                                     host=args.host, temperature=0.0,
+                                     think=False if args.no_think else None))
     if todo:
         try:  # load the model before the first timed request (see run_ablation)
             client.complete('Reply with {"renames": []}', "warm-up")
