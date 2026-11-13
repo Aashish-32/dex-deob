@@ -61,7 +61,7 @@ def main() -> int:
     ap.add_argument("--dex", required=True, help="input .dex / .apk / .jar")
     ap.add_argument("--mapping", required=True, help="R8 mapping.txt (ground truth)")
     ap.add_argument("--out", default="out/ablation")
-    ap.add_argument("--model", default="qwen2.5-coder:32b")
+    ap.add_argument("--model", default="qwen3.6:27b")
     ap.add_argument("--backend", default="ollama")
     ap.add_argument("--think", dest="think", action="store_true", default=None)
     ap.add_argument("--no-think", dest="think", action="store_false")

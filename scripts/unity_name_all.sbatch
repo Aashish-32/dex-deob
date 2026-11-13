@@ -15,9 +15,9 @@
 # Resumable: resubmit the same command and finished classes are skipped.
 #
 #   sbatch --export=ALL,APPS="markor aegis" scripts/unity_name_all.sbatch
-#   sbatch --export=ALL,APPS="markor",MODEL="qwen3.6:27b",NOTHINK=1 scripts/unity_name_all.sbatch
-# MODEL defaults to qwen2.5-coder:32b. NOTHINK=1 turns off the reasoning phase of
-# thinking models (qwen3.x), which conflicts with constrained-JSON decoding.
+#   sbatch --export=ALL,APPS="markor",MODEL="qwen2.5-coder:32b" scripts/unity_name_all.sbatch  (old baseline)
+# MODEL defaults to qwen3.6:27b, the best model so far (thinking is turned off
+# automatically for qwen3.x). NOTHINK=1 forces it off for other thinking models.
 #
 # Expects (see docs/UNITY.md): code in ~/dex_deob_code, venv in ~/dexdeob-venv,
 # unpacked results/final_eval_raw.tar.xz in $DATA.
@@ -27,7 +27,7 @@ WORK=/work/pi_csc592_uri_edu/$USER
 CODE=$HOME/dex_deob_code
 DATA=$WORK/final_eval_raw            # <app>/run/skeleton, <app>/dataset/mapping.txt
 OUT=$WORK/final_eval_all             # results: <app>__<model tag>/
-MODEL=${MODEL:-qwen2.5-coder:32b}
+MODEL=${MODEL:-qwen3.6:27b}
 TAG=$(echo "$MODEL" | tr ':.' '__')  # qwen2.5-coder:32b -> qwen2_5-coder_32b
 THINKARG=""; [ -n "${NOTHINK:-}" ] && THINKARG="--no-think"
 SIF=$WORK/ollama/ollama.sif

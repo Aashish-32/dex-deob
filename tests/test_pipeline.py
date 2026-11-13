@@ -462,3 +462,14 @@ def test_progress_roundtrip_and_stale_runs_ignored(tmp_path):
     # a different model must not reuse this progress
     other = Pipeline(Config(out_dir=tmp_path / "out", llm=LLMOptions(model="llama3:8b")))
     assert other._load_progress(progress, other._run_key(apk)) == {}
+
+
+def test_thinking_off_by_default_for_qwen3_family():
+    from dex_deob.config import LLMOptions, effective_think
+
+    assert LLMOptions().model == "qwen3.6:27b"
+    for m in ("qwen3.6:27b", "qwen3:8b", "qwen3.5:9b"):
+        assert effective_think(LLMOptions(model=m)) is False
+    for m in ("qwen3-coder:30b", "qwen2.5-coder:32b", "llama3:8b"):
+        assert effective_think(LLMOptions(model=m)) is None
+    assert effective_think(LLMOptions(model="qwen3.6:27b", think=True)) is True
