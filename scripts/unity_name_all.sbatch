@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH -J dexdeob-all
-#SBATCH -p uri-gpu,gpu
+#SBATCH -p uri-gpu,gpu-highvram
 #SBATCH -A pi_csc592_uri_edu
 #SBATCH --gpus=1
 #SBATCH --constraint=l40s|a100|h100
@@ -15,6 +15,9 @@
 # Resumable: resubmit the same command and finished classes are skipped.
 #
 #   sbatch --export=ALL,APPS="markor aegis" scripts/unity_name_all.sbatch
+#   sbatch --export=ALL,APPS="markor",MODEL="qwen3.6:27b",NOTHINK=1 scripts/unity_name_all.sbatch
+# MODEL defaults to qwen2.5-coder:32b. NOTHINK=1 turns off the reasoning phase of
+# thinking models (qwen3.x), which conflicts with constrained-JSON decoding.
 #
 # Expects (see docs/UNITY.md): code in ~/dex_deob_code, venv in ~/dexdeob-venv,
 # unpacked results/final_eval_raw.tar.xz in $DATA.
@@ -23,7 +26,10 @@ set -u
 WORK=/work/pi_csc592_uri_edu/$USER
 CODE=$HOME/dex_deob_code
 DATA=$WORK/final_eval_raw            # <app>/run/skeleton, <app>/dataset/mapping.txt
-OUT=$WORK/final_eval_all             # results: <app>__qwen2_5-coder_32b/
+OUT=$WORK/final_eval_all             # results: <app>__<model tag>/
+MODEL=${MODEL:-qwen2.5-coder:32b}
+TAG=$(echo "$MODEL" | tr ':.' '__')  # qwen2.5-coder:32b -> qwen2_5-coder_32b
+THINKARG=""; [ -n "${NOTHINK:-}" ] && THINKARG="--no-think"
 SIF=$WORK/ollama/ollama.sif
 export APPTAINER_CACHEDIR=$WORK/ollama/apptainer-cache
 export OLLAMA_MODELS=$WORK/ollama/models
@@ -32,22 +38,26 @@ PORT=$((20000 + SLURM_JOB_ID % 10000))
 export APPTAINERENV_OLLAMA_HOST=127.0.0.1:$PORT
 export APPTAINERENV_OLLAMA_MODELS=$OLLAMA_MODELS
 HOST=http://127.0.0.1:$PORT
-echo "NODE=$(hostname) PORT=$PORT GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1) APPS=${APPS}"
+echo "NODE=$(hostname) PORT=$PORT GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1) APPS=${APPS} MODEL=$MODEL"
 
 mkdir -p "$OUT"
 RUN="apptainer exec --nv -B /work $SIF"
 $RUN ollama serve > "$OUT/ollama-$SLURM_JOB_ID.log" 2>&1 &
 for i in $(seq 1 90); do curl -s "$HOST/api/tags" >/dev/null && break; sleep 2; done
-for m in qwen2.5-coder:32b nomic-embed-text; do $RUN ollama pull "$m" >/dev/null; done
+for m in "$MODEL" nomic-embed-text; do
+  # Compute nodes' downloads can fail; pre-pull on a CPU node if this keeps failing.
+  $RUN ollama show "$m" >/dev/null 2>&1 || $RUN ollama pull "$m" >/dev/null 2>&1
+  $RUN ollama show "$m" >/dev/null 2>&1 || { echo "MODEL $m NOT AVAILABLE; stopping"; exit 1; }
+done
 echo "SERVER READY $(date +%H:%M)"
 
 source "$HOME/dexdeob-venv/bin/activate"
 cd "$CODE"
 for app in ${APPS}; do
-  dest=$OUT/${app}__qwen2_5-coder_32b
+  dest=$OUT/${app}__$TAG
   echo "== $app naming started $(date +%H:%M)"
   python -u tools/name_all.py --skeleton "$DATA/$app/run/skeleton" --out "$dest" --host "$HOST" \
-    || { echo "== $app incomplete (failed classes); resubmit to retry"; continue; }
+    --model "$MODEL" $THINKARG || { echo "== $app incomplete (failed classes); resubmit to retry"; continue; }
   echo "== $app scoring $(date +%H:%M)"
   python -u tools/score_from_renames.py --run "$dest" --mapping "$DATA/$app/dataset/mapping.txt" --host "$HOST"
   echo "== $app done $(date +%H:%M)"
