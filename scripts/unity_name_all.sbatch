@@ -1,13 +1,18 @@
 #!/bin/bash
 #SBATCH -J dexdeob-all
-#SBATCH -p uri-gpu,gpu-highvram
+#SBATCH -p uri-gpu,gpu-highvram,gpu-preempt-highvram
 #SBATCH -A pi_csc592_uri_edu
 #SBATCH --gpus=1
-#SBATCH --constraint=l40s|a100|h100
+#SBATCH --constraint=l40s|a100|h100|h200
+#SBATCH --prefer=h100|h200|a100
+#SBATCH --requeue
 #SBATCH -c 8
-#SBATCH --mem=64G
+#SBATCH --mem=60G
 #SBATCH -t 24:00:00
 #SBATCH -o %x-%j.out
+# GPUs: any 48 GB+ card works for a 27-32B model; --prefer asks the scheduler for
+# the fastest (H100/H200/A100) first. gpu-preempt-highvram may preempt us; --requeue
+# restarts the job and naming resumes per class, so nothing is lost.
 
 # Name every obfuscated class of the given apps with B2, then score them, entirely
 # on the GPU node: the Ollama server and the client run in the same job, so the
@@ -16,6 +21,8 @@
 #
 #   sbatch --export=ALL,APPS="markor aegis" scripts/unity_name_all.sbatch
 #   sbatch --export=ALL,APPS="markor",MODEL="qwen2.5-coder:32b" scripts/unity_name_all.sbatch  (old baseline)
+#   sbatch --export=ALL,APPS="materialfiles",SHARD=2/6 scripts/unity_name_all.sbatch   (one of 6 GPUs on one app;
+#       scripts/unity_compare_models.sh submits all shards; the last shard to finish scores the app)
 # MODEL defaults to qwen3.6:27b, the best model so far (thinking is turned off
 # automatically for qwen3.x). NOTHINK=1 forces it off for other thinking models.
 #
@@ -57,7 +64,10 @@ for app in ${APPS}; do
   dest=$OUT/${app}__$TAG
   echo "== $app naming started $(date +%H:%M)"
   python -u tools/name_all.py --skeleton "$DATA/$app/run/skeleton" --out "$dest" --host "$HOST" \
-    --model "$MODEL" $THINKARG || { echo "== $app incomplete (failed classes); resubmit to retry"; continue; }
+    --model "$MODEL" $THINKARG --shard "${SHARD:-0/1}"
+  rc=$?
+  [ $rc = 4 ] && { echo "== $app shard ${SHARD} done; other shards still running"; continue; }
+  [ $rc != 0 ] && { echo "== $app incomplete (rc=$rc); resubmit to retry"; continue; }
   echo "== $app scoring $(date +%H:%M)"
   python -u tools/score_from_renames.py --run "$dest" --mapping "$DATA/$app/dataset/mapping.txt" --host "$HOST"
   echo "== $app done $(date +%H:%M)"

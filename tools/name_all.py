@@ -12,8 +12,14 @@ writes <out>/renames_<setup>_r1.json in run_ablation's format, so
 score_from_renames.py, recompile_from_renames.py and summarize_final.py work on
 it unchanged. The skeleton is copied into <out> for the same reason.
 
+Sharding: --shard i/n names every n-th class (by size rank, so shards get equal
+work) and can run as n GPU jobs on the same <out> at once. Each shard keeps its own
+progress file and lock; every shard reads all progress files, and whichever shard
+finds every class done writes the final file (exit 0). A shard that finishes its
+part while others are still running exits 4.
+
     python tools/name_all.py --skeleton <run>/skeleton --out <dir>/markor \
-        --host http://127.0.0.1:11434
+        --host http://127.0.0.1:11434 [--shard 0/4]
 """
 
 from __future__ import annotations
@@ -54,34 +60,49 @@ def main() -> int:
     ap.add_argument("--backend", default="ollama", help="echo = offline stub, for testing")
     ap.add_argument("--no-think", action="store_true", dest="no_think",
                     help="force the reasoning phase off (automatic for qwen3.x)")
+    ap.add_argument("--shard", default="0/1", help="i/n: name every n-th class starting at i (0-based)")
     args = ap.parse_args()
+    shard_i, shard_n = (int(x) for x in args.shard.split("/"))
+    assert 0 <= shard_i < shard_n, "--shard must be i/n with 0 <= i < n"
+    suffix = "" if shard_n == 1 else f".shard{shard_i}of{shard_n}"
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     # One run per app at a time: two GPU jobs given the same app would both append
     # to progress.jsonl. The lock is refreshed after every class; one untouched for
     # LOCK_STALE_S belongs to a job that died, and is taken over.
-    lock = out / ".running.lock"
+    lock = out / f".running{suffix}.lock"
     if lock.exists() and time.time() - lock.stat().st_mtime < LOCK_STALE_S:
         print(f"[name_all] {out} is being named by another job "
               f"({lock.read_text(encoding='utf-8').strip()}); skipping", flush=True)
         return 3
     lock.write_text(f"pid {os.getpid()} on {socket.gethostname()}", encoding="utf-8")
     skel = out / "skeleton"
-    if not skel.exists():
-        shutil.copytree(args.skeleton, skel)
+    if not skel.exists():  # shards may start together: copy aside, then rename
+        tmp = out / f"skeleton.tmp{os.getpid()}"
+        shutil.copytree(args.skeleton, tmp)
+        try:
+            tmp.rename(skel)
+        except OSError:
+            shutil.rmtree(tmp, ignore_errors=True)
     sources = skel / "sources" if (skel / "sources").exists() else skel
 
-    progress = out / "progress.jsonl"
-    done: dict[str, list] = {}
-    if progress.exists():
-        for line in progress.read_text(encoding="utf-8").splitlines():
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # a line cut short when the job was killed
-            if (e.get("setup"), e.get("model")) == (args.setup, args.model):
-                done[e["class"]] = e["renames"]
+    progress = out / f"progress{suffix}.jsonl"
+
+    def load_done() -> dict[str, list]:
+        """Classes finished by ANY run or shard (all progress*.jsonl files)."""
+        found: dict[str, list] = {}
+        for pf in sorted(out.glob("progress*.jsonl")):
+            for line in pf.read_text(encoding="utf-8").splitlines():
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # a line cut short when the job was killed
+                if (e.get("setup"), e.get("model")) == (args.setup, args.model):
+                    found[e["class"]] = e["renames"]
+        return found
+
+    done = load_done()
 
     # Same class ranking as run_ablation: every class with obfuscated identifiers,
     # most identifiers first.
@@ -89,8 +110,10 @@ def main() -> int:
     counts = {f: ranker.identifier_count(f) for f in ranker.classes}
     targets = sorted((f for f, c in counts.items() if c > 0), key=lambda f: counts[f], reverse=True)
     slicer = AstSlicer(SETUPS[args.setup]).index_dir(sources)
-    todo = [f for f in targets if f not in done and f in slicer.classes]
-    print(f"[name_all] {len(targets)} classes; {len(done)} already done; {len(todo)} to name", flush=True)
+    mine = targets[shard_i::shard_n]
+    todo = [f for f in mine if f not in done and f in slicer.classes]
+    print(f"[name_all] {len(targets)} classes; shard {shard_i}/{shard_n} has {len(mine)}; "
+          f"{len(mine) - len(todo)} already done; {len(todo)} to name", flush=True)
 
     client = build_client(LLMOptions(backend=args.backend, model=args.model, num_ctx=args.num_ctx,
                                      host=args.host, temperature=0.0,
@@ -125,10 +148,16 @@ def main() -> int:
                   f"~{left / 3600:.1f} h left)", flush=True)
 
     lock.unlink(missing_ok=True)
+    done = load_done()
     if failed:
         print(f"[name_all] {len(failed)} classes failed; rerun to retry them before the final file is written",
               flush=True)
         return 1
+    missing = [f for f in targets if f not in done and f in slicer.classes]
+    if missing:
+        print(f"[name_all] shard {shard_i}/{shard_n} finished; {len(missing)} classes still with other shards",
+              flush=True)
+        return 4
     rows = [r for f in targets if f in done for r in done[f]]
     (out / f"renames_{args.setup}_r1.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     print(f"[name_all] COMPLETE: {len(rows)} renames over {len(done)} classes -> "
