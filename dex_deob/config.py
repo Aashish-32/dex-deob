@@ -38,9 +38,10 @@ class ContextOptions:
 @dataclass
 class LLMOptions:
     backend: str = "ollama"         # "ollama" | "openai" | "echo" (offline stub)
-    # Best model in the final evaluation (docs/RESULTS.md §6); needs a GPU to be
-    # practical. For a small local model use --model llama3:8b --num-ctx 8192.
-    model: str = "qwen2.5-coder:32b"
+    # Best model in the evaluation (docs/RESULTS.md §9: +10 pts exact match over
+    # qwen2.5-coder:32b on every class of 10 apps); needs a GPU to be practical.
+    # For a small local model use --model llama3:8b --num-ctx 8192.
+    model: str = "qwen3.6:27b"
     host: str = field(default_factory=lambda: os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
     # OpenAI-compatible base URL (vLLM on Unity, or api.openai.com). Point this at
     # a tunnelled vLLM endpoint, e.g. http://localhost:8000/v1
@@ -55,7 +56,19 @@ class LLMOptions:
     # timed-out request silently drops that class from the run.
     timeout_s: int = 600
     embed_model: str = "nomic-embed-text"  # for the similarity metric
-    think: bool | None = None       # reasoning models: None=default, False=disable <think>
+    # Reasoning models: None = automatic (off for qwen3.x, see effective_think),
+    # False = disable <think>, True = allow it.
+    think: bool | None = None
+
+
+def effective_think(opts: "LLMOptions") -> bool | None:
+    """Thinking stays OFF for qwen3 / qwen3.5 / qwen3.6 unless asked for: their
+    <think> phase conflicts with constrained-JSON decoding and multiplies latency.
+    qwen3-coder has no thinking mode, so it is left alone."""
+    if opts.think is not None:
+        return opts.think
+    import re
+    return False if re.match(r"qwen3(\.\d+)?:", opts.model) else None
 
 
 @dataclass

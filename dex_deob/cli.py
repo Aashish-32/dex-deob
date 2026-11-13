@@ -1,6 +1,6 @@
 """Command-line interface.
 
-    python -m dex_deob run   app.apk --out ./out            # qwen2.5-coder:32b by default
+    python -m dex_deob run   app.apk --out ./out            # qwen3.6:27b by default
     python -m dex_deob slice ./out/skeleton --class a
     python -m dex_deob eval  ./out --mapping mapping.txt
 """
@@ -123,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--out", default="out", help="output directory (default: out)")
     common.add_argument("--backend", default="ollama", choices=["ollama", "openai", "echo"])
-    common.add_argument("--model", default="qwen2.5-coder:32b",
+    common.add_argument("--model", default="qwen3.6:27b",
                         help="LLM model id (default: the best model in the evaluation; small local alternative: llama3:8b)")
     common.add_argument("--num-ctx", type=int, default=32768, dest="num_ctx",
                         help="model context window in tokens (default 32768; llama3:8b supports 8192, llama3.1:8b 24576)")
@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--parser", choices=["treesitter", "javalang"], default="treesitter",
                         help="Java parser for identifier extraction (treesitter tolerates invalid JADX output)")
     common.add_argument("--think", dest="think", action="store_true", default=None,
-                        help="enable reasoning for thinking models (default: server default)")
+                        help="enable reasoning for thinking models (default: off for qwen3.x, else server default)")
     common.add_argument("--no-think", dest="think", action="store_false",
                         help="disable reasoning (e.g. qwen3) — avoids recall collapse with JSON output")
     common.add_argument("-v", "--verbose", action="store_true")

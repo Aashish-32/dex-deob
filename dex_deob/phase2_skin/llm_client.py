@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Protocol
 
-from ..config import LLMOptions
+from ..config import LLMOptions, effective_think
 from ..types import ClassResult, ContextSlice, Rename
 from .prompt import SYSTEM_PROMPT, build_prompt
 from .schema import IDENTIFIER_MAP_SCHEMA, parse_rename_response
@@ -44,7 +44,7 @@ def check_model(opts: LLMOptions) -> None:
         raise ModelUnavailable(
             f"Model {opts.model!r} is not on the Ollama server at {opts.host} "
             f"(available: {', '.join(sorted(names)) or 'none'}). Pull it with `ollama pull {opts.model}` "
-            "(qwen2.5-coder:32b is ~20 GB and needs a GPU to be practical), or use a smaller "
+            "(qwen3.6:27b is ~17 GB and needs a GPU to be practical), or use a smaller "
             "local model: --model llama3:8b --num-ctx 8192.")
 
 
@@ -62,7 +62,8 @@ class OllamaClient:
         # conflicts with constrained-JSON decoding and collapses recall. We set
         # both the Ollama `think` flag (newer servers) and qwen3's `/no_think`
         # prompt switch (works regardless of server version).
-        if self.opts.think is False:
+        think = effective_think(self.opts)
+        if think is False:
             user = user + "\n/no_think"
 
         payload = {
@@ -75,8 +76,8 @@ class OllamaClient:
             "stream": False,
             "options": {"temperature": self.opts.temperature, "num_ctx": self.opts.num_ctx},
         }
-        if self.opts.think is not None:
-            payload["think"] = self.opts.think
+        if think is not None:
+            payload["think"] = think
 
         resp = requests.post(f"{self.opts.host}/api/chat", json=payload, timeout=self.opts.timeout_s)
         resp.raise_for_status()
@@ -142,7 +143,7 @@ class OpenAIClient:
     def complete(self, system: str, user: str) -> str:
         import requests
 
-        if self.opts.think is False:
+        if effective_think(self.opts) is False:
             user = user + "\n/no_think"
         body = {
             "model": self.opts.model,

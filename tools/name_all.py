@@ -48,12 +48,12 @@ def main() -> int:
     ap.add_argument("--skeleton", required=True, help="JADX output dir (contains sources/)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--setup", default="B2", choices=sorted(SETUPS))
-    ap.add_argument("--model", default="qwen2.5-coder:32b")
+    ap.add_argument("--model", default="qwen3.6:27b")
     ap.add_argument("--num-ctx", type=int, default=32768, dest="num_ctx")
     ap.add_argument("--host", default="http://localhost:11434")
     ap.add_argument("--backend", default="ollama", help="echo = offline stub, for testing")
     ap.add_argument("--no-think", action="store_true", dest="no_think",
-                    help="disable the reasoning phase of thinking models (qwen3, qwen3.5/3.6)")
+                    help="force the reasoning phase off (automatic for qwen3.x)")
     args = ap.parse_args()
 
     out = Path(args.out)
