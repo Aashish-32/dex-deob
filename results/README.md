@@ -92,9 +92,34 @@ model_comparison_raw/
 
 The skeletons are in the two archives above. To regenerate `docs/model_comparison.md`,
 lay each run out as `<full>/<app>__<model>/` with the JSON files plus `skeleton/`
-(copied from the baseline's run), then:
+(copied from the baseline's run), apply the current scoring rule (the archived
+per-name files predate it; see RESULTS.md, "Scoring rule"), then compare:
 
 ```bash
+for m in qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b; do
+  python tools/rescore_per_name.py --mapping <app>_ds/mapping.txt --run <full>/<app>__$m
+done   # for each app
 python tools/compare_models.py --full <full> --models qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b \
     --labels qwen2.5-coder:32b qwen3.6:27b qwen3-coder:30b --exclude "TODO (Compose)"
+```
+
+The same rescoring step applies before `summarize_full.py` (full_tables.md). The
+five-app ablation (`summarize_final.py`) needs none: it re-derives exact match from the
+renames with the current rule.
+
+# Raw data of the unseen-app test
+
+`new_apps_raw.tar.xz` (0.9 MB) holds RESULTS.md §10: two of my own apps, every class,
+B2, `qwen3.6:27b`.
+
+```
+new_apps_raw/
+  <app>/dataset/{classes.dex, mapping.txt}   myrings, rootmaster
+  <app>/run/renames_B2_r1.json   every proposed rename, with confidence
+  <app>/run/per_name_B2_r1.json  scored names under the current rule
+  <app>/run/per_name_B2_r1.orig.json, scores.orig.json
+                                 the same before the compiler-generated-name rule
+  <app>/run/scores.json, recompile_cmp.json, skeleton/
+  <app>_frozen_libs.txt          library jars used for javac
+  APP_COMMITS.txt                the exact commit of each app
 ```

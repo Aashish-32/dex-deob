@@ -13,13 +13,13 @@ including what broke, is in [JOURNEY.md](JOURNEY.md).
 | Phase 2 · LLM | `phase2_skin/` | ✅ | Ollama and OpenAI-compatible backends; strict JSON schema; `--no-think`; configurable context window |
 | Re-assembly | `reassembly/renamer.py`, `reassembly/ast_renamer.py` | ✅ | Scope-aware AST rename: FQN-keyed classes resolved per file through package and imports, members by receiver type, enum constants, static members via class paths, field chains, bare static fields (Java scoping), inherited members and `super` calls, private-member visibility, one name per override group. Collision guard. Compiler safety net (`apply_verified`) rolls back classes that break |
 | Validation · compile | `validation/compiler.py` | ✅ | Batch javac with the app's libraries + `R.jar`; two-pass (syntax, then type-check); sentinel completeness check; chunked bisection fallback when javac crashes |
-| Validation · metrics | `validation/metrics.py` | ✅ | Per-identifier pairs from a robust R8 mapping parser; compiler-generated names excluded; embedding similarity + exact match |
+| Validation · metrics | `validation/metrics.py` | ✅ | Per-identifier pairs from a robust R8 mapping parser; compiler-generated names excluded (incl. Kotlin lambda/coroutine members and `INSTANCE`/`Companion`, in context); embedding similarity + exact match |
 | Datasets | `tools/prepare_real_app.py`, `tools/build_dataset.py` | ✅ | Cloned app → build → obfuscate the app's classes → DEX + mapping + classpath |
 | Evaluation | `tools/run_ablation.py`, `scripts/run_final_eval.ps1`, `tools/name_all.py`, `scripts/unity_name_all.sbatch` | ✅ | B0–B3 × repeats; every class of an app on one GPU job, resumable per class, per-app lock |
-| Offline scoring | `tools/score_from_renames.py`, `tools/recompile_from_renames.py` | ✅ | Recompute similarity and recompilability from saved renames |
+| Offline scoring | `tools/score_from_renames.py`, `tools/recompile_from_renames.py`, `tools/rescore_per_name.py` | ✅ | Recompute similarity and recompilability from saved renames; re-apply the compiler-generated-name rule to saved per-name scores |
 | Report | `tools/summarize_final.py`, `tools/summarize_full.py` | ✅ | All tables in RESULTS.md, incl. bootstrap CIs and leakage/convention splits |
 
-Tests: `python -m pytest` (28 passing).
+Tests: `python -m pytest` (31 passing).
 
 ## Known limitations
 

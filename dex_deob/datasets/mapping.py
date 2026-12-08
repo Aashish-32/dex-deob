@@ -27,9 +27,15 @@ class R8Mapping:
     members: dict[str, dict[str, str]] = field(default_factory=dict)   # fields + methods
     fields: dict[str, dict[str, str]] = field(default_factory=dict)
     methods: dict[str, dict[str, str]] = field(default_factory=dict)
+    # obfuscated FQN -> source file name (e.g. "Foo.kt"), from R8's sourceFile records
+    source_files: dict[str, str] = field(default_factory=dict)
 
     def original_class(self, obfuscated_fqn: str) -> str | None:
         return self.classes.get(obfuscated_fqn)
+
+    def is_kotlin(self, obfuscated_fqn: str) -> bool:
+        """True if R8 recorded a .kt source file for this class."""
+        return self.source_files.get(obfuscated_fqn, "").endswith(".kt")
 
     def original_member(self, obfuscated_fqn: str, obfuscated_member: str, kind: str | None = None) -> str | None:
         """Original name of a member. Pass kind="field"/"method" when known: R8 can
@@ -41,6 +47,7 @@ class R8Mapping:
         return self.members.get(obfuscated_fqn, {}).get(obfuscated_member)
 
 
+_SOURCE_FILE_RE = re.compile(r'"id"\s*:\s*"sourceFile".*?"fileName"\s*:\s*"([^"]+)"')
 _CLASS_RE = re.compile(r"^(\S+)\s*->\s*(\S+):\s*$")
 # e.g. "    java.lang.String decryptPayload(java.lang.String) -> b"
 # A member line, in the forms R8 actually writes:
@@ -64,7 +71,13 @@ def parse_mapping(path: Path) -> R8Mapping:
     current_obf_class: str | None = None
 
     for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        if not raw.strip():
+            continue
+        if raw.lstrip().startswith("#"):
+            # e.g. '# {"id":"sourceFile","fileName":"Foo.kt"}' right after a class line
+            sf = _SOURCE_FILE_RE.search(raw)
+            if sf and current_obf_class is not None:
+                mapping.source_files.setdefault(current_obf_class, sf.group(1))
             continue
         cm = _CLASS_RE.match(raw)
         if cm:

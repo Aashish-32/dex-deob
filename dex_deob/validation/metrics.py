@@ -12,6 +12,7 @@ METRIC 2 — Skeleton integrity: re-compilability rate.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from ..phase2_skin.llm_client import LLMClient
@@ -67,10 +68,47 @@ def _count_compiling(root: Path, classpath: str | None, javac_bin: str) -> int:
     return sum(1 for f in Path(root).rglob("*.java") if compile_check(f, classpath, javac_bin).ok)
 
 
-def is_compiler_generated(name: str) -> bool:
-    """True for names no human wrote: Kotlin/Compose synthetics (`$stable`,
-    `copy$default`, `access$get`), inner-class names (`Outer$1`), lambdas."""
-    return "$" in name or name.startswith("lambda-") or name.startswith("<")
+# Members the Kotlin compiler adds to the classes it generates for lambdas and
+# coroutines (`Foo$load$1`): `invoke`, the coroutine state machine's `label` and
+# `result`, `invokeSuspend`, `create`, and a flow collector's `emit`. Only excluded
+# inside such a class: a developer's own `create()` or `result` field still counts.
+KOTLIN_LAMBDA_MEMBERS = frozenset({"invoke", "invokeSuspend", "create", "label", "result", "emit"})
+# Fields Kotlin adds for `object Foo` (INSTANCE) and `companion object` (Companion).
+# Only excluded in Kotlin classes: a Java singleton's INSTANCE is the developer's.
+KOTLIN_OBJECT_FIELDS = frozenset({"INSTANCE", "Companion"})
+_ANONYMOUS_CLASS_RE = re.compile(r"\$\d+(?:\$|$)")
+
+
+def is_compiler_generated(name: str, owner: str | None = None, kotlin: bool = False) -> bool:
+    """True for names no human wrote.
+
+    Always: names with `$` (`$stable`, `copy$default`, `access$get`, inner-class
+    names like `Outer$1`), lambdas (`lambda-1`) and `<init>`. With context —
+    ``owner``, the original name of the class the member belongs to, and
+    ``kotlin``, whether that class came from a .kt file — also the members
+    Kotlin generates: see ``KOTLIN_LAMBDA_MEMBERS`` and ``KOTLIN_OBJECT_FIELDS``.
+    """
+    if "$" in name or name.startswith("lambda-") or name.startswith("<"):
+        return True
+    if owner and name in KOTLIN_LAMBDA_MEMBERS and _ANONYMOUS_CLASS_RE.search(owner.rsplit(".", 1)[-1]):
+        return True
+    return kotlin and name in KOTLIN_OBJECT_FIELDS
+
+
+def true_name(mapping, fqn: str, kind: str, old: str) -> tuple[str | None, bool]:
+    """``(true simple name, compiler_generated)`` for one renamed identifier, or
+    ``(None, False)`` when the mapping has no entry for it."""
+    if kind == "class":
+        truth = mapping.original_class(fqn)
+        owner = None
+    else:
+        truth = mapping.original_member(fqn, old, kind if kind in ("field", "method") else None)
+        owner = mapping.original_class(fqn)
+    if not truth:
+        return None, False
+    simple = truth.rsplit(".", 1)[-1]
+    kotlin = kind != "class" and mapping.is_kotlin(fqn)
+    return simple, is_compiler_generated(simple, owner, kotlin)
 
 
 def ground_truth_pairs(entries, mapping, *, include_synthetic: bool = False):
@@ -85,15 +123,11 @@ def ground_truth_pairs(entries, mapping, *, include_synthetic: bool = False):
     pairs: list[tuple[str, str]] = []
     missing = synthetic = 0
     for fqn, kind, old, new in entries:
-        if kind == "class":
-            truth = mapping.original_class(fqn)
-        else:
-            truth = mapping.original_member(fqn, old, kind if kind in ("field", "method") else None)
-        if not truth:
+        simple, generated = true_name(mapping, fqn, kind, old)
+        if not simple:
             missing += 1
             continue
-        simple = truth.rsplit(".", 1)[-1]
-        if not include_synthetic and is_compiler_generated(simple):
+        if not include_synthetic and generated:
             synthetic += 1
             continue
         pairs.append((new, simple))
