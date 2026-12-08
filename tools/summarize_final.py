@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dex_deob.datasets.mapping import parse_mapping
-from dex_deob.validation.metrics import ground_truth_pairs, is_compiler_generated
+from dex_deob.validation.metrics import ground_truth_pairs, true_name
 
 LANG = {"markor": "Java", "aegis": "Java", "catima": "Mixed", "fnotes": "Kotlin", "todo": "Kotlin"}
 NAMES = {"markor": "Markor", "aegis": "Aegis", "catima": "Catima", "fnotes": "Fossify Notes", "todo": "TODO (Compose)"}
@@ -62,12 +62,10 @@ def exact_by_language(run_dir: Path, mapping_path: Path) -> dict[str, list[float
     for f in sorted(run_dir.glob("renames_B3*.json")):
         hits: dict[str, list[int]] = {}
         for r in json.loads(f.read_text(encoding="utf-8")):
-            truth = (mapping.original_class(r["class"]) if r["kind"] == "class"
-                     else mapping.original_member(r["class"], r["old"], r["kind"]))
+            truth, generated = true_name(mapping, r["class"], r["kind"], r["old"])
             if not truth:
                 continue
-            truth = truth.rsplit(".", 1)[-1]
-            if is_compiler_generated(truth):
+            if generated:
                 continue
             l = lang.get(r["class"], "?")
             h = hits.setdefault(l, [0, 0])
@@ -103,12 +101,10 @@ def keyed_hits(run_dir: Path, mapping, tag: str) -> dict[tuple, int]:
     out = {}
     f = run_dir / f"renames_{tag}.json"
     for r in json.loads(f.read_text(encoding="utf-8")):
-        truth = (mapping.original_class(r["class"]) if r["kind"] == "class"
-                 else mapping.original_member(r["class"], r["old"], r["kind"]))
+        truth, generated = true_name(mapping, r["class"], r["kind"], r["old"])
         if not truth:
             continue
-        truth = truth.rsplit(".", 1)[-1]
-        if not is_compiler_generated(truth):
+        if not generated:
             out[(r["class"], r["kind"], r["old"])] = int(r["new"] == truth)
     return out
 
@@ -140,12 +136,10 @@ def exact_by_leakage(run_dir: Path, mapping, tag: str) -> dict[str, list[int]]:
     literals: dict[str, str] = {}
     out = {"leaked": [0, 0], "clean": [0, 0]}
     for r in json.loads((run_dir / f"renames_{tag}.json").read_text(encoding="utf-8")):
-        truth = (mapping.original_class(r["class"]) if r["kind"] == "class"
-                 else mapping.original_member(r["class"], r["old"], r["kind"]))
+        truth, generated = true_name(mapping, r["class"], r["kind"], r["old"])
         if not truth:
             continue
-        truth = truth.rsplit(".", 1)[-1]
-        if is_compiler_generated(truth):
+        if generated:
             continue
         top = r["class"].split("$")[0]
         if top not in literals:

@@ -36,9 +36,9 @@
 |---|---|---|---|---|
 | Markor | Java | 8.2% → 10.5% | 8.0% → 10.4% | 6.8% → 9.9% |
 | Aegis | Java | 21.1% → 34.3% | 20.5% → 33.3% | 21.7% → 34.3% |
-| Catima | Mixed | 18.5% → 19.1% | 18.2% → 18.8% | 18.5% → 18.9% |
-| Fossify Notes | Kotlin | 32.6% → 38.5% | 42.7% → 46.9% | 32.1% → 38.0% |
-| TODO (Compose) | Kotlin | 51.0% → 51.4% | 52.9% → 52.9% | 52.4% → 52.9% |
+| Catima | Mixed | 18.5% → 18.7% | 18.2% → 18.4% | 18.5% → 18.7% |
+| Fossify Notes | Kotlin | 32.1% → 37.8% | 42.9% → 46.6% | 31.8% → 37.6% |
+| TODO (Compose) | Kotlin | 50.5% → 50.5% | 52.0% → 52.0% | 52.0% → 52.0% |
 
 ## Ablation steps: exact-match change with 95% CI (paired over identifiers, bootstrap)
 
@@ -46,9 +46,9 @@
 |---|---|---|---|---|
 | Markor | Java | -0.2% [-1.1%, +0.6%] | -1.2% [-2.2%, -0.4%] * | -1.5% [-2.5%, -0.5%] * |
 | Aegis | Java | -0.6% [-2.1%, +0.9%] | +1.2% [+0.1%, +2.4%] * | +0.6% [-0.4%, +1.8%] |
-| Catima | Mixed | -0.2% [-0.9%, +0.5%] | +0.2% [-0.5%, +1.1%] | +0.0% [-0.9%, +0.9%] |
-| Fossify Notes | Kotlin | +10.1% [+6.7%, +13.6%] * | -10.6% [-14.1%, -7.4%] * | -0.5% [-2.5%, +1.5%] |
-| TODO (Compose) | Kotlin | +1.9% [+0.5%, +3.8%] * | -0.5% [-1.4%, +0.0%] | +1.4% [+0.0%, +3.4%] |
+| Catima | Mixed | -0.2% [-1.1%, +0.6%] | +0.2% [-0.6%, +1.1%] | +0.0% [-0.9%, +0.9%] |
+| Fossify Notes | Kotlin | +10.8% [+7.3%, +14.5%] * | -11.0% [-14.8%, -7.8%] * | -0.3% [-2.0%, +1.8%] |
+| TODO (Compose) | Kotlin | +1.5% [+0.0%, +3.5%] | +0.0% [+0.0%, +0.0%] | +1.5% [+0.0%, +3.5%] |
 
 \* the 95% interval excludes zero.
 
@@ -60,9 +60,9 @@ True names visible in a string literal of the decompiled class (e.g. Kotlin data
 |---|---|---|---|---|
 | Markor | Java | 26/826 (3.1%) | 26.9% | 7.4% |
 | Aegis | Java | 14/673 (2.1%) | 42.9% | 20.0% |
-| Catima | Mixed | 72/550 (13.1%) | 52.8% | 13.2% |
-| Fossify Notes | Kotlin | 52/405 (12.8%) | 67.3% | 39.1% |
-| TODO (Compose) | Kotlin | 90/208 (43.3%) | 64.4% | 44.1% |
+| Catima | Mixed | 72/545 (13.2%) | 52.8% | 13.1% |
+| Fossify Notes | Kotlin | 52/399 (13.0%) | 67.3% | 39.2% |
+| TODO (Compose) | Kotlin | 90/200 (45.0%) | 64.4% | 41.8% |
 
 ## By language group (mean of per-app means)
 
@@ -84,6 +84,6 @@ True names visible in a string literal of the decompiled class (e.g. Kotlin data
 |---|---|---|
 | Markor | 6.8% (n=2 runs) | — |
 | Aegis | 21.7% (n=2 runs) | — |
-| Catima | 17.6% (n=3 runs) | 20.4% (n=3 runs) |
-| Fossify Notes | 27.0% (n=3 runs) | 33.0% (n=3 runs) |
-| TODO (Compose) | 18.2% (n=1 runs) | 56.5% (n=1 runs) |
+| Catima | 17.6% (n=3 runs) | 20.5% (n=3 runs) |
+| Fossify Notes | 27.0% (n=3 runs) | 32.7% (n=3 runs) |
+| TODO (Compose) | 18.2% (n=1 runs) | 56.2% (n=1 runs) |

@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dex_deob.datasets.mapping import parse_mapping
-from dex_deob.validation.metrics import ground_truth_pairs, is_compiler_generated
+from dex_deob.validation.metrics import ground_truth_pairs, true_name
 from summarize_final import convention_free, exact_by_leakage, source_language
 
 APPS = {  # app -> (display name, language group)
@@ -48,12 +48,10 @@ def mapping_path(app: str, data_dirs: list[Path]) -> Path | None:
 def by_language(run: Path, mapping, lang: dict[str, str]) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
     for r in json.loads((run / f"renames_{TAG}.json").read_text(encoding="utf-8")):
-        truth = (mapping.original_class(r["class"]) if r["kind"] == "class"
-                 else mapping.original_member(r["class"], r["old"], r["kind"]))
+        truth, generated = true_name(mapping, r["class"], r["kind"], r["old"])
         if not truth:
             continue
-        truth = truth.rsplit(".", 1)[-1]
-        if is_compiler_generated(truth):
+        if generated:
             continue
         h = out.setdefault(lang.get(r["class"], "?"), [0, 0])
         h[0] += r["new"] == truth

@@ -473,3 +473,39 @@ def test_thinking_off_by_default_for_qwen3_family():
     for m in ("qwen3-coder:30b", "qwen2.5-coder:32b", "llama3:8b"):
         assert effective_think(LLMOptions(model=m)) is None
     assert effective_think(LLMOptions(model="qwen3.6:27b", think=True)) is True
+
+
+def test_compiler_generated_names_depend_on_context(tmp_path):
+    from dex_deob.validation.metrics import ground_truth_pairs
+
+    p = tmp_path / "mapping.txt"
+    p.write_text(
+        "com.x.Repo -> a.a:\n"
+        '# {"id":"sourceFile","fileName":"Repo.kt"}\n'
+        "    com.x.Repo INSTANCE -> a\n"
+        "    java.lang.Object create(int) -> b\n"
+        "com.x.Repo$load$1 -> a.b:\n"
+        '# {"id":"sourceFile","fileName":"Repo.kt"}\n'
+        "    int label -> a\n"
+        "    java.lang.Object result -> b\n"
+        "    java.lang.Object invokeSuspend(java.lang.Object) -> c\n"
+        "com.x.Holder -> a.c:\n"
+        '# {"id":"sourceFile","fileName":"Holder.java"}\n'
+        "    com.x.Holder INSTANCE -> a\n"
+        "    java.lang.String label -> b\n",
+        encoding="utf-8",
+    )
+    m = parse_mapping(p)
+    assert m.is_kotlin("a.a") and not m.is_kotlin("a.c")
+    entries = [
+        ("a.a", "field", "a", "x"),     # Kotlin object INSTANCE: generated
+        ("a.a", "method", "b", "x"),    # developer's own create(): counts
+        ("a.b", "field", "a", "x"),     # coroutine label: generated
+        ("a.b", "field", "b", "x"),     # coroutine result: generated
+        ("a.b", "method", "c", "x"),    # invokeSuspend: generated
+        ("a.c", "field", "a", "x"),     # Java singleton INSTANCE: counts
+        ("a.c", "field", "b", "x"),     # developer's own label field: counts
+    ]
+    pairs, missing, synthetic = ground_truth_pairs(entries, m)
+    assert sorted(t for _, t in pairs) == ["INSTANCE", "create", "label"]
+    assert (missing, synthetic) == (0, 4)

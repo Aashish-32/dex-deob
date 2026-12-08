@@ -582,35 +582,83 @@ first.
 with no loss in recompilation. Its confidence is meaningful: names it rates ≥ 0.95 are
 51% exactly right, against 26% for the old model's. `qwen3-coder:30b`: +1.5 points.
 `qwen3.6:27b` is now the default model.
+(These numbers still counted Kotlin's compiler-generated names; §27 corrects them to
++7.6 points and +0.2 points.)
+
+## 27. Names nobody wrote, and an app nobody had seen
+
+**The test.** The open question from §26 was memorization: are the scores partly the
+model recalling public apps? The direct check is an app the model can't have seen, so
+I ran two of my own apps through the same pipeline: My Rings (first commit 2026-10-20,
+six months after `qwen3.6:27b`'s release) and RootMasterApp.
+
+**The surprise.** RootMasterApp scored 90.5% exact, far above any public app. That was
+too good. 88% of its scored names were ones no developer wrote: Kotlin compiles each
+lambda and coroutine into a hidden class whose members are always called `invoke`,
+`invokeSuspend`, `create`, `label` and `result`, and each `object` gets an `INSTANCE`
+field and each companion object a `Companion`. R8 renames them, the mapping records
+the originals, and the scorer counted them. Their names are fixed by the compiler, so
+a model guesses them from the bytecode shape: across the 10 apps they were only 6% of
+names, but `qwen3.6:27b` got 72% of them right against 30% on developer-written names
+(`qwen2.5-coder:32b`: 30% vs 23%). Part of the newer model's lead was boilerplate.
+
+**The fix** (`validation/metrics.py`). The scorer already dropped names containing `$`;
+it now also drops these, but only in context. A first, name-only rule would have thrown
+out 35 real names, such as Aegis's `ChangelogDialog.create()`, Taskbar's
+`AppEntry.label` and a Java singleton's `INSTANCE`. So the lambda/coroutine members are
+excluded only inside a compiler-generated class (`Foo$load$1`), and
+`INSTANCE`/`Companion` only in Kotlin classes, read from R8's `sourceFile` records (now
+parsed by `datasets/mapping.py`). `tools/rescore_per_name.py` re-applies the rule to the
+saved per-name scores without the embedding model.
+
+**What changed.**
+- 10-app mean exact match with `qwen3.6:27b`: 30.8% → **27.8%**. Gain over
+  `qwen2.5-coder:32b`: +9.5 → **+7.6 points** [+7.0, +8.1], still on 9 of 10 apps.
+- `qwen3-coder:30b`'s +1.5 becomes +0.2 [−0.3, +0.7]: no gain at all.
+- The ablation: TODO's slicing gain (+1.9, significant) becomes +1.5 [+0.0, +3.5], so
+  AST slicing is clearly significant on one app (Fossify Notes, +11), not two.
+- Java apps are untouched; Kotlin apps drop a little; TODO's names fall from 700 to 445.
+
+**The unseen app.** On My Rings' 1,004 developer-written names, `qwen3.6:27b` gets
+**50.7%** exact (similarity 0.767). On names that appear in no string literal it gets
+33%, close to the public Kotlin apps' 37%, so memorization wasn't what made them look
+good. 86% of files still compile with the safety net. RootMasterApp has only 40
+developer-written names (35% exact), too few to say much (RESULTS.md §10).
+
+**Lesson.** Same as §1, one level down: check what the answer key contains. "Every name
+in the mapping" isn't "every name a developer chose".
 
 ---
 
 ## Where things stand
 
 **At scale** ([RESULTS.md](RESULTS.md) §0): every class of 10 real apps, 4,197 classes,
-18,074 scored names, `qwen2.5-coder:32b`, B2:
+17,056 developer-written names, `qwen2.5-coder:32b`, B2:
 
 | | Java (5 apps) | Mixed (Catima) | Kotlin (4 apps) |
 |---|---|---|---|
-| Semantic similarity | 0.59–0.73 (mean 0.66) | 0.72 | 0.71–0.80 (mean 0.74) |
-| Exact match | 5–17% (mean 12%) | 20% | 24–42% (mean 34%) |
+| Semantic similarity | 0.59–0.73 (mean 0.66) | 0.72 | 0.72–0.80 (mean 0.75) |
+| Exact match | 5–17% (mean 12%) | 19% | 23–42% (mean 33%) |
 | Still compiles, raw / safety net | 84–100% / 86–100% | 87% / 90% | 81–96% / 81–98% |
 
-- Ablation (25 largest classes, 5 apps): AST slicing helps significantly on 2 of 5
-  apps; SDK anchors show no consistent benefit.
+- Ablation (25 largest classes, 5 apps): AST slicing helps significantly on 1 of 5
+  apps (+11 points on Fossify Notes; TODO +1.5, borderline); SDK anchors show no
+  consistent benefit.
 - Kotlin apps score far higher, on every pairing. Leakage and naming conventions
   explain part of it, not all.
-- **Model:** `qwen3.6:27b` beats `qwen2.5-coder:32b` by +9.5 points exact match on the
-  same names and is now the default (RESULTS.md §9). Its confidence works as a filter.
+- **Model:** `qwen3.6:27b` beats `qwen2.5-coder:32b` by +7.6 points exact match on the
+  same names (27.8% exact on average) and is now the default (RESULTS.md §9). Its
+  confidence works as a filter.
+- **Unseen code:** 50.7% exact on my own app, written after the model's release
+  (RESULTS.md §10).
 
 **Open items**
 - Per-class rollback in the safety net is coarse; per-identifier rollback would keep
   more names.
 - `c.d` package/class ambiguity in the re-assembler.
 - The ablation at full scale, and with `qwen3.6:27b`.
-- Memorization: `qwen3.6:27b`'s biggest gain is on Google's `architecture-samples`
-  (TODO); a time-split check (classes written after the model's training cutoff)
-  would settle how much is recall.
+- Memorization: tested on one app written after the model's release (§27); more
+  post-release apps would make that conclusion firmer.
 
 ## Lessons for the presentation
 
@@ -640,3 +688,6 @@ with no loss in recompilation. Its confidence is meaningful: names it rates ≥ 
    plausible but wrong numbers.
 10. **Newer beats "specialised".** The newer general model (`qwen3.6:27b`) beat both
     code-specialised models by a wide margin.
+11. **Check what the answer key counts.** The mapping holds names the compiler
+    invented; counting them inflated the newer model's lead by about two points and turned
+    one borderline ablation result into a "significant" one.

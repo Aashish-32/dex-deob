@@ -5,10 +5,10 @@ source, its own classes were obfuscated with R8, and the R8 `mapping.txt` was ke
 ground truth. The tool de-obfuscated each app, and the recovered names were scored
 against that mapping.
 
-There are two evaluations:
+There are four parts:
 
 1. **At scale (§0): every class of 10 apps**, with the best setup (B2) and
-   `qwen2.5-coder:32b`. 4,197 classes, 18,074 scored names. This is the answer to
+   `qwen2.5-coder:32b`. 4,197 classes, 17,056 scored names. This is the answer to
    "how well does the tool work on a real app?". Tables: [full_tables.md](full_tables.md).
 2. **The ablation (§1–§8): the 25 largest classes of 5 apps**, setups B0–B3 × 3
    repeats. This answers "which parts of the context pipeline help?". Tables:
@@ -16,6 +16,18 @@ There are two evaluations:
 3. **Model comparison (§9): the full-app evaluation repeated with newer models.**
    `qwen3.6:27b` is clearly better and is now the tool's default model. Full tables:
    [model_comparison.md](model_comparison.md).
+4. **Code the model can't have seen (§10): two apps of my own**, one written after
+   `qwen3.6:27b` was released, to test whether the scores come from memorization.
+
+**Scoring rule (updated 2026-12-08).** Only names a developer wrote are scored. Besides
+names containing `$`, this now excludes the members Kotlin generates for lambdas and
+coroutines (`invoke`, `invokeSuspend`, `create`, `label`, `result`, `emit` inside a class
+like `Foo$load$1`) and the `INSTANCE`/`Companion` fields of Kotlin `object`s and companion
+objects. These are 6% of all names, and models recover them far more easily (qwen3.6:
+72% exact vs 30% on developer-written names), so counting them inflated the results,
+most of all for Kotlin apps. The rule is context-aware: a developer's own `create()`
+method or `result` field, or a Java singleton's `INSTANCE`, still counts. All numbers
+below use it, except where marked (JOURNEY.md §27).
 
 How we got here, including the bugs that produced wrong numbers along the way, is in
 [JOURNEY.md](JOURNEY.md).
@@ -27,20 +39,25 @@ How we got here, including the bugs that produced wrong numbers along the way, i
 - **Recompilation:** after renaming every class, **81–100%** of the decompiled files
   that compiled before still compile (8 of 10 apps at 84%+). The compiler safety net
   lifts that to 86–100% on every app except Fossify Notes (81%).
-- **Kotlin apps score much higher than Java apps**: exact match 34% vs 12% (group
+- **Kotlin apps score much higher than Java apps**: exact match 33% vs 12% (group
   means). It isn't mainly string-literal leakage. On names that appear in no string,
-  Kotlin apps still reach 19–38% vs 5–16% for Java. In Catima, the one app with
-  hand-written code in both languages, `.kt` classes score 26.5% vs 16.7% for `.java`.
+  Kotlin apps still reach 18–38% vs 5–16% for Java. In Catima, the one app with
+  hand-written code in both languages, `.kt` classes score 24.8% vs 16.7% for `.java`.
 - **The ablation is mixed.** AST slicing (B2) gives a clear gain on one app (Fossify
-  Notes, **+10 pts** exact match, 95% CI excludes 0) and a small one on another. On the
+  Notes, **+11 pts** exact match, 95% CI excludes 0) and a borderline one on another
+  (TODO, +1.5 pts, CI touching 0). On the
   three Java/mixed apps its effect is within ±1 pt. SDK anchors (B3) show **no
   consistent benefit**, and on Fossify they cancel the slicing gain. So the context
   pipeline *can* help, but not reliably across apps.
-- **A newer model helps a lot.** On the same 18,066 names, `qwen3.6:27b` gets
-  **+9.5 points** more exactly right than `qwen2.5-coder:32b` (95% CI +8.9 to +10.0;
-  significant on 9 of 10 apps), with no loss in recompilation. Its confidence is also
-  meaningful: the half of its names it rates ≥ 0.95 are **51%** exactly right. The newer
-  *coder* model, `qwen3-coder:30b`, gains only +1.5 points (§9).
+- **A newer model helps a lot.** On the same 17,049 names, `qwen3.6:27b` gets
+  **+7.6 points** more exactly right than `qwen2.5-coder:32b` (95% CI +7.0 to +8.1;
+  significant on 9 of 10 apps), with no loss in recompilation: **27.8%** exact on average
+  over the 10 apps. Its confidence is also meaningful: the half of its names it rates
+  ≥ 0.95 are **48%** exactly right. The newer *coder* model, `qwen3-coder:30b`, gains
+  nothing significant (+0.2 points, §9).
+- **Not memorization.** On my own app, written after `qwen3.6:27b` was released,
+  51% of names come back exactly right, and on names never in a string (33%) it matches
+  the public Kotlin apps (§10).
 
 ## 0. At scale: every class of 10 apps
 
@@ -60,11 +77,11 @@ app (repeats were identical at temperature 0). The apps:
 | Taskbar | Java | 222 | 844 | 0.659 | 12.4% | 12.9% | 89.0% | 92.4% |
 | Termux | Java | 64 | 316 | 0.679 | 16.5% | 18.0% | 100% | 100% |
 | Aegis | Java | 497 | 2,293 | 0.728 | 16.2% | 29.4% | 84.4% | 87.7% |
-| Catima | Mixed | 239 | 1,089 | 0.717 | 19.7% | 20.8% | 86.8% | 89.7% |
-| Notally | Kotlin | 341 | 1,282 | 0.709 | 24.3% | 28.2% | 95.7% | 95.7% |
-| Material Files | Kotlin | 1,886 | 7,181 | 0.722 | 31.1% | 32.4% | 91.9% | 94.3% |
-| TODO (Compose) | Kotlin | 308 | 700 | 0.720 | 37.4% | 39.7% | 90.0% | 98.3% |
-| Fossify Notes | Kotlin | 130 | 839 | 0.798 | 41.5% | 44.9% | 81.1% | 81.1% |
+| Catima | Mixed | 239 | 1,060 | 0.716 | 19.1% | 19.8% | 86.8% | 89.7% |
+| Notally | Kotlin | 341 | 1,093 | 0.724 | 22.8% | 27.0% | 95.7% | 95.7% |
+| Material Files | Kotlin | 1,886 | 6,650 | 0.728 | 31.7% | 32.2% | 91.9% | 94.3% |
+| TODO (Compose) | Kotlin | 308 | 445 | 0.750 | 35.7% | 38.6% | 90.0% | 98.3% |
+| Fossify Notes | Kotlin | 130 | 825 | 0.801 | 41.7% | 45.1% | 81.1% | 81.1% |
 
 "Still compiles" counts files that compiled before renaming (Material Files: 918 of
 1,891 decompiled files; Fossify: 37 of 131). The safety-net values for Simple Keyboard
@@ -75,21 +92,21 @@ other values exactly (JOURNEY.md §26).
 | Group | Apps | Similarity | Exact | Exact, convention-free | Still compiles | With safety net |
 |---|---|---|---|---|---|---|
 | Java | 5 | 0.658 | 11.7% | 15.3% | 89.8% | 92.4% |
-| Mixed | 1 | 0.717 | 19.7% | 20.8% | 86.8% | 89.7% |
-| Kotlin | 4 | 0.737 | 33.6% | 36.3% | 89.7% | 92.3% |
+| Mixed | 1 | 0.716 | 19.1% | 19.8% | 86.8% | 89.7% |
+| Kotlin | 4 | 0.751 | 33.0% | 35.7% | 89.7% | 92.3% |
 
 **What changes at full scale.**
 
 - **The 25-class sample was representative for three of five apps.** Full-app
   similarity is within ±0.012 of the sample's for Markor, Catima and Fossify. It's
   lower for Aegis (0.762 → 0.728, exact 20.5% → 16.2%), whose smaller classes are
-  harder. The big drop is TODO (0.811 → 0.720, exact 52.9% → 37.4%): its largest
+  harder. The big drop is TODO (0.811 → 0.750, exact 52.9% → 35.7%): its largest
   classes are data and ViewModel classes whose names leak through `toString()`, so
   the sample flattered it.
 - **Every Kotlin app beats every Java app on exact match**, and twice as many apps
-  keep the group gap the ablation found (34% vs 12%).
+  keep the group gap the ablation found (33% vs 12%).
 - **Leakage still doesn't explain the gap.** Excluding names visible in a string
-  literal, exact match is 4.5–16.0% for the Java apps and 18.9–37.6% for the Kotlin
+  literal, exact match is 4.5–16.0% for the Java apps and 18.5–37.7% for the Kotlin
   apps.
 - **Recompilation is harder at full scale.** Naming every class means far more
   cross-class references: overrides, inherited members, static fields. The first full
@@ -127,8 +144,10 @@ other values exactly (JOURNEY.md §26).
   `VaultRepository`).
 - **Exact match**: fraction of identifiers whose predicted name equals the original.
 - **Scored (n)**: identifiers that matched a ground-truth entry. Compiler-generated
-  names (`$stable`, `copy$default`, lambdas) are excluded because they have no
-  meaningful original.
+  names are excluded because no developer chose them: names with `$` (`$stable`,
+  `copy$default`), lambdas, and Kotlin's generated lambda/coroutine members and
+  `INSTANCE`/`Companion` fields (see the scoring rule at the top;
+  `dex_deob/validation/metrics.py:is_compiler_generated`).
 - **Recompilability**: of the decompiled files that compile **before** renaming, the
   fraction that still compile **after**. Files that don't compile even before (common:
   decompiled Kotlin isn't always valid Java) can't measure anything, so they're excluded.
@@ -144,6 +163,12 @@ other values exactly (JOURNEY.md §26).
 | Catima | Mixed | 550 | 0.721 / 0.725 / 0.718 | 18.6% / 18.2% / 18.6% |
 | Fossify Notes | Kotlin | 405 | 0.769 / **0.791** / 0.764 | 32.6% / **42.7%** / 32.1% |
 | TODO (Compose) | Kotlin | 208 | **0.813** / 0.811 / 0.811 | 51.0% / **52.9%** / 52.4% |
+
+These per-setup values were scored with the earlier rule (only `$` names excluded):
+re-scoring similarity needs the embedding model, and the Kotlin-generated names are few
+here (5–8 per run in Catima, Fossify and TODO, the same names in every setup). The
+ablation steps (§3), leakage (§4a) and convention-free (§4b) numbers use the current
+rule; under it TODO's B1/B2/B3 exact match is 50.5% / 52.0% / 52.0%.
 
 Std over repeats is 0.000 everywhere except Catima B2 (±0.001). B1 on Markor and Catima
 excludes one repeat where a class timed out during model loading.
@@ -188,15 +213,18 @@ both setups named, with a 95% bootstrap CI (exact match):
 |---|---|---|---|---|
 | Markor | Java | −0.2% [−1.1, +0.6] | **−1.2% [−2.2, −0.4]** | **−1.5% [−2.5, −0.5]** |
 | Aegis | Java | −0.6% [−2.1, +0.9] | **+1.2% [+0.1, +2.4]** | +0.6% [−0.4, +1.8] |
-| Catima | Mixed | −0.2% [−0.9, +0.5] | +0.2% [−0.5, +1.1] | +0.0% [−0.9, +0.9] |
-| Fossify Notes | Kotlin | **+10.1% [+6.7, +13.6]** | **−10.6% [−14.1, −7.4]** | −0.5% [−2.5, +1.5] |
-| TODO (Compose) | Kotlin | **+1.9% [+0.5, +3.8]** | −0.5% [−1.4, +0.0] | +1.4% [+0.0, +3.4] |
+| Catima | Mixed | −0.2% [−1.1, +0.6] | +0.2% [−0.6, +1.1] | +0.0% [−0.9, +0.9] |
+| Fossify Notes | Kotlin | **+10.8% [+7.3, +14.5]** | **−11.0% [−14.8, −7.8]** | −0.3% [−2.0, +1.8] |
+| TODO (Compose) | Kotlin | +1.5% [+0.0, +3.5] | +0.0% [+0.0, +0.0] | +1.5% [+0.0, +3.5] |
 
 Bold = interval excludes zero.
 
 **Reading.**
-- **AST slicing (B2)** is the one step with a large, significant gain: +10 pts on
-  Fossify Notes, where many methods are only interpretable from how they're called. On
+- **AST slicing (B2)** is the one step with a large, significant gain: +11 pts on
+  Fossify Notes, where many methods are only interpretable from how they're called.
+  TODO gains +1.5 pts, but its interval reaches zero. (Under the earlier scoring rule,
+  which also counted 8 Kotlin-generated names per run, TODO's +1.9 [+0.5, +3.8] was
+  significant.) On
   the two Java apps and Catima it changes little, because a 32k-token window already
   holds most of each class, and their callers add little that the class body doesn't say.
 - **SDK anchors (B3)** don't help consistently: small gains on Aegis, small losses on
@@ -222,12 +250,12 @@ class (B2):
 |---|---|---|---|---|
 | Markor | Java | 3.1% | 26.9% | 7.4% |
 | Aegis | Java | 2.1% | 42.9% | 20.0% |
-| Catima | Mixed | 13.1% | 52.8% | 13.2% |
-| Fossify Notes | Kotlin | 12.8% | 67.3% | 39.1% |
-| TODO (Compose) | Kotlin | 43.3% | 64.4% | 44.1% |
+| Catima | Mixed | 13.2% | 52.8% | 13.1% |
+| Fossify Notes | Kotlin | 13.0% | 67.3% | 39.2% |
+| TODO (Compose) | Kotlin | 45.0% | 64.4% | 41.8% |
 
 Leaked names are recovered 1.5–4× more often, and they're far more common in the Kotlin
-apps (43% in TODO). But **the gap remains on the non-leaked identifiers** (39–44% vs
+apps (45% in TODO). But **the gap remains on the non-leaked identifiers** (39–42% vs
 7–20%), so leakage inflates the Kotlin numbers without explaining the gap. This leakage
 is realistic: an attacker reading a production APK sees the same strings.
 
@@ -239,16 +267,16 @@ case:
 |---|---|---|
 | Markor | Java | 8.0% → 10.4% |
 | Aegis | Java | 20.5% → **33.3%** |
-| Catima | Mixed | 18.2% → 18.8% |
-| Fossify Notes | Kotlin | 42.7% → 46.9% |
-| TODO (Compose) | Kotlin | 52.9% → 52.9% |
+| Catima | Mixed | 18.2% → 18.4% |
+| Fossify Notes | Kotlin | 42.9% → 46.6% |
+| TODO (Compose) | Kotlin | 52.0% → 52.0% |
 
-This narrows the gap (Java mean 14% → 22%, Kotlin 48% → 50%) but doesn't close it.
+This narrows the gap (Java mean 14% → 22%, Kotlin 47% → 49%) but doesn't close it.
 Similarity already gives credit for these cases.
 
 **(c) Language vs app.** R8 records each class's source file, so exact match can be
 split by `.java`/`.kt` inside one app. Only **Catima** has hand-written classes in both
-languages: **17.6%** (.java, 15 classes) vs **20.4%** (.kt, 10 classes) at B3, a small
+languages: **17.6%** (.java, 15 classes) vs **20.5%** (.kt, 10 classes) at B3, a small
 gap. In TODO and Fossify the few `.java` classes are generated code (Hilt, Room,
 ViewBinding), so they aren't a fair comparison.
 
@@ -300,10 +328,11 @@ use it. Context size matters partly because Markor's large classes are truncated
 - **One model for the ablation.** It may come out differently with a weaker model,
   which could benefit more from extra context. §9 compares models on the full-app
   evaluation, but the B0–B3 ablation was not re-run with `qwen3.6:27b`.
-- **A newer model may have memorized more.** `qwen3.6:27b`'s largest gain is on TODO,
-  Google's widely copied `architecture-samples` app. Leaving TODO out barely changes the
-  result (+8.9 instead of +9.5 points), and the gain holds on names that appear in no
-  string literal, but memorization of popular open-source code can't be ruled out.
+- **A newer model may have memorized more.** TODO is Google's widely copied
+  `architecture-samples` app. Leaving it out doesn't change the result (+7.6 points
+  either way), and the gain holds on names that appear in no string literal. §10 tests
+  memorization directly on an app written after the model's release; it is one app,
+  so it doesn't rule out memorization of popular open-source code in general.
 - **Our obfuscation, not the apps' own.** A stock release build keeps most app class
   names (Hilt/Compose keep rules), so we obfuscate the compiled classes with minimal
   rules. Real-world obfuscation is usually *weaker* than this.
@@ -335,43 +364,52 @@ python tools/recompile_from_renames.py --run <full_eval>/<app>__qwen2_5-coder_32
 python tools/summarize_full.py --full <full_eval> --data <dir with <app>_ds> --out docs/full_tables.md
 ```
 
+The raw archives in `results/` hold the scores as first computed. To apply the current
+scoring rule (§ top) without the embedding model, filter the saved per-name scores
+before building the tables:
+
+```bash
+python tools/rescore_per_name.py --mapping <app>_ds/mapping.txt --run <full_eval>/<app>__<model> [--run ...]
+```
+
 ## 9. Does a newer model help?
 
 **Setup.** The full-app evaluation (§0) repeated with two newer Qwen models: every
 class of all 10 apps, B2, temperature 0, same prompts, scorer and re-assembler. All
 three models were recompiled against the same library jars. Each model named almost
 exactly the same identifiers (coverage ≥ 98.5%), so the comparison is **paired**:
-per-name differences on the 18,066 names all models named, with 95% bootstrap CIs.
+per-name differences on the 17,049 names all models named, with 95% bootstrap CIs.
 
 | App | Lang | Exact, qwen2.5-coder:32b | Exact, qwen3.6:27b | Difference (95% CI) | Still compiles, 2.5 → 3.6 |
 |---|---|---|---|---|---|
 | Simple Keyboard | Java | 5.2% | 9.1% | **+3.9** [+2.5, +5.5] | 83.7% → 82.4% |
-| Markor | Java | 8.1% | 11.0% | **+2.9** [+1.7, +4.0] | 91.8% → 91.3% |
-| Taskbar | Java | 12.4% | 18.3% | **+4.9** [+2.8, +6.8] | 89.0% → 87.6% |
-| Termux | Java | 16.5% | 16.8% | +0.3 [−3.5, +3.8] | 100% → 100% |
-| Aegis | Java | 16.2% | 22.4% | **+6.2** [+4.8, +7.5] | 84.4% → 84.4% |
-| Catima | Mixed | 19.7% | 34.4% | **+14.7** [+12.2, +17.3] | 86.8% → 89.0% |
-| Notally | Kotlin | 24.3% | 38.1% | **+13.8** [+11.3, +16.4] | 95.7% → 99.1% |
-| Material Files | Kotlin | 31.1% | 42.2% | **+11.1** [+10.2, +12.1] | 91.9% → 89.5% |
-| TODO (Compose) | Kotlin | 37.4% | 61.0% | **+23.6** [+19.9, +27.3] | 90.0% → 86.7% |
-| Fossify Notes | Kotlin | 41.5% | 55.2% | **+13.6** [+10.5, +16.7] | 81.1% → 86.5% |
-| **All 10 apps (pooled)** | | | | **+9.5** [+8.9, +10.0] | mean 89.4% → 89.6% |
+| Markor | Java | 8.1% | 11.0% | **+2.9** [+1.7, +4.2] | 91.8% → 91.3% |
+| Taskbar | Java | 12.4% | 18.3% | **+4.9** [+3.0, +7.0] | 89.0% → 87.6% |
+| Termux | Java | 16.5% | 16.8% | +0.3 [−3.5, +4.1] | 100% → 100% |
+| Aegis | Java | 16.2% | 22.4% | **+6.2** [+4.8, +7.6] | 84.4% → 84.4% |
+| Catima | Mixed | 19.1% | 33.9% | **+14.8** [+12.3, +17.5] | 86.8% → 89.0% |
+| Notally | Kotlin | 22.8% | 29.3% | **+6.6** [+4.3, +9.0] | 95.7% → 99.1% |
+| Material Files | Kotlin | 31.7% | 41.1% | **+9.4** [+8.5, +10.3] | 91.9% → 89.5% |
+| TODO (Compose) | Kotlin | 35.7% | 41.3% | **+5.6** [+2.2, +9.2] | 90.0% → 86.7% |
+| Fossify Notes | Kotlin | 41.7% | 55.3% | **+13.5** [+10.4, +16.6] | 81.1% → 86.5% |
+| **All 10 apps (pooled)** | | | | **+7.6** [+7.0, +8.1] | mean 89.4% → 89.6% |
 
 - **`qwen3.6:27b` is better on 9 of 10 apps** (Termux, the smallest app, is a tie). The
-  gain is largest on Kotlin apps (group mean 33.6% → 49.1%) but real on Java too
-  (11.7% → 15.3%). Similarity rises everywhere (+4.6 points pooled).
+  gain is largest on Kotlin apps (group mean 33.0% → 41.8%) but real on Java too
+  (11.7% → 15.3%). Similarity rises everywhere (+3.3 points pooled). Averaged over the
+  apps, exact match goes from 20.9% to **27.8%**, similarity from 0.701 to 0.732.
 - **It's not just copying strings.** On names that appear in no string literal,
-  exact match rises from 19.6% to 28.6%.
-- **It's not one famous app.** Without TODO, the pooled gain is +8.9 [+8.3, +9.5].
+  exact match rises from 19.1% to 26.2%.
+- **It's not one famous app.** Without TODO, the pooled gain is +7.6 [+7.0, +8.2].
 - **Recompilation is unchanged** (mean 89.4% → 89.6% raw, 92.1% → 92.4% with the
   safety net): better names don't break more code.
 - **Its confidence means something.** When `qwen2.5-coder:32b` says 1.0, it is right
   28% of the time; `qwen3.6:27b` at 1.0 is right 85% of the time. Keeping only names
-  rated ≥ 0.95 keeps half of `qwen3.6`'s names, and 51% of those are exactly right
-  (vs 14% for the rest). This makes the confidence usable as a filter for an analyst.
+  rated ≥ 0.95 keeps half of `qwen3.6`'s names (49%), and 47.7% of those are exactly
+  right (vs 13.3% for the rest). This makes the confidence usable as a filter for an analyst.
 - **The newer coder model barely helps.** `qwen3-coder:30b` (a mixture-of-experts model
-  with ~3B active parameters) gains only +1.5 points [+1.0, +2.0] and is not used
-  further.
+  with ~3B active parameters) gains +0.2 points [−0.3, +0.7], no significant change,
+  and is not used further.
 
 `qwen3.6:27b` is now the default model. Everything else, per kind, per language,
 agreement between models and the full calibration table, is in
@@ -382,8 +420,43 @@ agreement between models and the full calibration table, is in
 bash scripts/unity_compare_models.sh "qwen3.6:27b"
 # Locally: recompile against the frozen library jars, then compare
 python tools/recompile_from_renames.py --run <full_eval>/<app>__qwen3_6_27b --classpath "<android.jar>;@<app>_frozen_libs.txt" --only B2_r1 --out-name recompile_cmp.json
-python tools/compare_models.py --full <full_eval> --models qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b --exclude "TODO (Compose)"
+python tools/compare_models.py --full <full_eval> --models qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b --labels qwen2.5-coder:32b qwen3.6:27b qwen3-coder:30b --exclude "TODO (Compose)"
 ```
+
+## 10. Code the model can't have seen: my own apps
+
+**Why.** The ten apps are public, so `qwen3.6:27b` may have seen their source in
+training (§7). The direct test is an app it can't have seen.
+
+**Setup.** Two of my own apps, built, obfuscated and named exactly like the others
+(every class, B2, `qwen3.6:27b`, frozen library jars for recompilation):
+
+- **My Rings** (Kotlin + Compose, a companion app for a smart ring), commit `e9ba1fa`.
+  Its first commit is 2026-10-20, six months after `qwen3.6:27b` was released (April 2026).
+- **RootMasterApp** (Kotlin), commit `511b218`, April 2026.
+
+| App | Classes | Names scored | Compiler-generated, excluded | Similarity | Exact | Exact, never in a string | Still compiles | With safety net |
+|---|---|---|---|---|---|---|---|---|
+| My Rings | 430 | 1,004 | 396 of 1,400 | 0.767 | **50.7%** | 33.3% (n=621) | 80 of 95 (84.2%) | 82 of 95 (86.3%) |
+| RootMasterApp | 295 | 40 | 296 of 336 | 0.748 | 35.0% | 33.3% (n=21) | 3 of 4 | 3 of 4 |
+
+- **No sign that memorization inflated the public results.** My Rings scores 51% exact
+  over all names. The fairer comparison is names that appear in no string literal
+  (38% of My Rings' names are visible in one, more than any public app): 33%, close to
+  the public Kotlin apps' 37% (per-app mean). Exact recoveries include `totalSleepMin`,
+  `recoveryIndexH` and `RingManager`; a typical miss is `calculateStandardDeviation` for
+  a function I named `sd`.
+- **Confidence works here too.** Names rated ≥ 0.95 (51% of names) are 68.2% exactly
+  right, vs 32.3% for the rest.
+- **RootMasterApp is too small to say much**: 88% of its names are compiler-generated
+  (it is mostly lambdas and coroutines), leaving 40 names I wrote, and only 4 of its
+  296 decompiled files compile before renaming. Under the earlier scoring rule it
+  scored 90.5% exact, which is how the compiler-generated names were noticed.
+- **One unseen app is one data point.** It shows the method works on new code; it
+  doesn't prove the public-app numbers carry no memorization at all.
+
+Raw data: `results/new_apps_raw.tar.xz` (datasets, renames, per-name scores,
+recompilation results).
 
 ---
 

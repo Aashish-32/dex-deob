@@ -32,19 +32,21 @@ to a strict JSON schema.
 ## Status and results
 
 Complete and evaluated on **every class of 10 real open-source Android apps** (5 Java,
-1 mixed, 4 Kotlin; 4,197 classes, 18,074 scored names), each obfuscated with R8 and
+1 mixed, 4 Kotlin; 4,197 classes, 17,056 developer-written names), each obfuscated with R8 and
 scored against its `mapping.txt`, using `qwen2.5-coder:32b`:
 
 | | Semantic similarity | Exact match | Still compiles after renaming (with safety net) |
 |---|---|---|---|
 | Java apps | 0.59–0.73 | 5–17% | 84–100% (86–100%) |
-| Mixed app | 0.72 | 20% | 87% (90%) |
-| Kotlin apps | 0.71–0.80 | 24–42% | 81–96% (81–98%) |
+| Mixed app | 0.72 | 19% | 87% (90%) |
+| Kotlin apps | 0.72–0.80 | 23–42% | 81–96% (81–98%) |
 
 Those numbers are for `qwen2.5-coder:32b`. The newer **`qwen3.6:27b` (now the
-default)** gets **+9.5 points** more names exactly right on the same names, with no
-loss in recompilation, and its confidence scores are meaningful enough to filter on.
-AST slicing helps on some apps (+10 pts exact match on one) but not consistently, and
+default)** gets **+7.6 points** more names exactly right on the same names (27.8% exact
+on average), with no loss in recompilation, and its confidence scores are meaningful
+enough to filter on. On my own app, written after that model's release, it gets 51% of
+names exactly right, so the results aren't explained by memorization.
+AST slicing helps clearly on one app (+11 pts exact match) but not consistently, and
 SDK anchors show no consistent benefit. Full results: [docs/RESULTS.md](docs/RESULTS.md).
 How we got there: [docs/JOURNEY.md](docs/JOURNEY.md). Raw data: [results/](results/). Implementation state:
 [docs/STATUS.md](docs/STATUS.md).
