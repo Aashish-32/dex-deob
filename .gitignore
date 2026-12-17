@@ -28,8 +28,13 @@ mapping.txt
 .DS_Store
 Thumbs.db
 
-# Keep the proposal deck in the repo, ignore temp exports
-~$*.pptx
+# Presentation slides and speaker notes stay local, never in the repo
+*.pptx
+*.ppt
+*.key
+*.odp
+*speaker*notes*
+*speaker-notes*
 *.pdf
 
 # javac abnormal-exit argument dumps
