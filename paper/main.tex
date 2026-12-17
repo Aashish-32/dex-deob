@@ -1,0 +1,403 @@
+\documentclass[conference,10pt]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\pp}{\,pp}
+\def\UrlBreaks{\do\/\do-\do.}
+
+\begin{document}
+
+\title{Recovering Developer Names in Obfuscated Android Apps with a Two-Phase LLM Pipeline}
+
+\author{\IEEEauthorblockN{Aashish Pant}
+\IEEEauthorblockA{University of Rhode Island\\
+URI ID 100893592}}
+
+\maketitle
+
+\begin{abstract}
+Android apps are usually released with their class, method and field names replaced by short meaningless ones. Decompilers recover the structure of the code but not these names, which slows down the analysis of third-party and malicious apps. We present dex-deob, a tool that decompiles an app with JADX, asks a large language model (LLM) only for new names, writes them back through the syntax tree, and checks with the compiler that the code still builds. We evaluate it on every class of ten open-source Android apps, obfuscated with R8 so that the original name of every identifier is known, and on two apps written by the author, one of them created after the model was released. With qwen3.6:27b, 27.8\% of developer-written names are recovered exactly on average (semantic similarity 0.73), and 92.4\% of files that compiled before renaming still compile afterwards. On the same 17,049 names, this general-purpose model recovers 7.6 percentage points more names than a code-specialised model, and its stated confidence separates reliable names from unreliable ones. Adding the signatures of callers and callees, or of the Android APIs a class uses, gave no reliable improvement. On the unseen app, 50.7\% of names are recovered exactly, and on names that never appear in a string it performs like the public apps, so we found no evidence that memorization inflates the public-app results.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Android, obfuscation, decompilation, identifier recovery, large language models, reverse engineering
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}
+Android apps are distributed as DEX bytecode. Before release, most are processed by R8 or ProGuard~\cite{r8,proguard}, which shrink the code and rename every class, method and field that is not needed by name at run time. Renaming protects intellectual property, but it also slows down legitimate readers of the code: security analysts reviewing third-party libraries, malware analysts, and developers debugging an app without its source. A decompiler such as JADX~\cite{jadx} turns the bytecode back into Java, but the names stay as R8 left them, and the reader must infer what \code{a.b.c(d)} does from the code alone.
+
+Name recovery suits a language model. Names follow strong conventions (\code{isLoading}, \code{onCreateView}, \code{taskId}), and both the code around an identifier and the Android APIs it calls, which R8 cannot rename, say much about its purpose. Earlier work recovered names with models trained for the task~\cite{jsnice,deguard,dire,dirty}. SK$^2$Decompile~\cite{sk2} proposed a two-phase approach for native binaries: first recover the structure of the code (the skeleton), then the names (the skin). We apply this idea to Android with an off-the-shelf model: the decompiler supplies the skeleton, the LLM only proposes names, and ordinary code applies and checks them.
+
+We answer three research questions:
+\begin{itemize}
+\item \textbf{RQ1 (naming).} How accurately does an LLM recover developer-written names in whole obfuscated apps?
+\item \textbf{RQ2 (context).} Does adding the signatures of a class's callers and callees, or of the Android APIs it uses, improve recovery over the class alone?
+\item \textbf{RQ3 (safety).} Can recovered names be written back without breaking compilation?
+\end{itemize}
+We also examine how much the choice of model matters and whether good results on public apps reflect memorization.
+
+Our contributions are:
+\begin{itemize}
+\item \textbf{dex-deob}, an open-source tool that renames a whole APK, DEX or JAR. The model only proposes names; syntax-tree renaming and a compiler-based safety net keep the code compiling. Nothing is trained.
+\item \textbf{A test set with known answers}: twelve Android apps (ten open-source and two of our own) obfuscated with R8, covering 4,922 classes and 18,112 developer-written names.
+\item \textbf{An evaluation on whole apps}: every class of every app named and scored, three models compared name by name with intervals that account for names in the same class being related, a non-LLM baseline, and the negative results.
+\end{itemize}
+
+% ======================================================================
+\section{Background and Related Work}
+\textbf{Obfuscation on Android.} R8 is the default shrinker and obfuscator of the Android build~\cite{r8}. It writes a \code{mapping.txt} file that records each original name and its replacement; developers keep it to decode crash reports, and we use it as the answer key. R8 does not change string contents, and it cannot rename framework classes or methods that override framework methods (such as \code{onCreate}). JADX~\cite{jadx} decompiles DEX bytecode into Java. Its output is close to valid Java, but decompiled Kotlin often does not compile.
+
+\textbf{Name recovery.} Table~\ref{tab:related} summarises the closest work. JSNice~\cite{jsnice} predicted names in minified JavaScript with conditional random fields, and DeGuard~\cite{deguard} applied the same approach to Android apps obfuscated with ProGuard. For decompiled C, DIRE~\cite{dire} and DIRTY~\cite{dirty} trained neural models to predict variable names and types, and ReSym~\cite{resym} and GenNm~\cite{gennm} fine-tuned LLMs for the task. SK$^2$Decompile~\cite{sk2} separates structure recovery from naming for native binaries. Closest to our setting, Queyrut et al.~\cite{queyrut} evaluate three off-the-shelf LLM families on obfuscated identifiers in 51 recent Java projects. Their best configuration recovers 16.42\% of names exactly, four traditional baselines (including a re-implementation of DeGuard) average under 2\%, and more context is not always beneficial. Our work differs in its unit (every class of whole Android apps), in checking that renamed code still compiles, and in measuring the effect of the model choice.
+
+\begin{table}[t]
+\caption{Name-recovery approaches closest to this work.}
+\label{tab:related}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}lXXc@{}}
+\toprule
+Work & Target code & Approach & Trained for task \\
+\midrule
+JSNice~\cite{jsnice} & minified JavaScript & CRF on big code & yes \\
+DeGuard~\cite{deguard} & Android (ProGuard) & CRF on big code & yes \\
+DIRE~\cite{dire}, DIRTY~\cite{dirty} & decompiled C & neural model & yes \\
+ReSym~\cite{resym}, GenNm~\cite{gennm} & stripped binaries & fine-tuned LLM & yes \\
+SK$^2$Decompile~\cite{sk2} & native binaries & two-phase LLM & yes \\
+Queyrut et al.~\cite{queyrut} & Java methods & off-the-shelf LLMs & no \\
+\textbf{This work} & whole Android apps & two-phase LLM, compile check & no \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ======================================================================
+\section{Approach}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig/fig1_pipeline.png}
+\caption{The dex-deob pipeline. Only step 3 uses the language model; the other steps are deterministic code.}
+\label{fig:pipeline}
+\end{figure*}
+
+Fig.~\ref{fig:pipeline} shows the pipeline.
+
+\textbf{Phase 1: skeleton.} The input is decompiled with JADX 1.5.6 with its own renaming disabled, so the R8 names reach the model unchanged. Metadata that would reveal the original names is removed before the model sees the code: Kotlin \code{@DebugMetadata} and \code{@SourceDebugExtension} annotations, Hilt aggregation metadata and Compose trace strings. Strings used at run time, such as Kotlin \code{toString()} output, are kept, because a real release APK contains them; their effect is measured separately (Section~\ref{sec:kotlin}).
+
+\textbf{Context engine.} Each class is parsed with tree-sitter~\cite{treesitter}, which tolerates the invalid Java that JADX sometimes emits. We compare three prompt setups: \emph{B1}, the class alone; \emph{B2}, B1 plus the signatures of the methods that call into the class and that it calls, with the call sites, taken from a project-wide index (AST slicing); and \emph{B3}, B2 plus a summary of the Android and Java library APIs the class uses (SDK anchors). B2 is the default.
+
+\textbf{Phase 2: skin.} The model receives one class at a time with its context and answers in a fixed JSON schema: for each obfuscated identifier, a proposed name and a confidence between 0 and 1. It runs through Ollama~\cite{ollama} at temperature 0 with a 32k-token window. For qwen3-family models the reasoning phase is disabled, because it conflicted with constrained JSON output in early tests. Names with confidence below 0.5 are not applied.
+
+\textbf{Re-assembly and safety net.} Text substitution is unsafe because R8 reuses short names: \code{b} may be a class, a field and a method in one file. The re-assembler resolves each identifier to its declaration through the syntax tree and renames every reference to it across all files, including overrides and inherited members. Proposed names that are Java keywords are rejected. Finally, the safety net compiles the result with \code{javac} against the app's real libraries and restores the old names in any class that no longer compiles.
+
+\textbf{Implementation.} dex-deob is a Python package with a single command (\code{dex-deob run app.apk}). It works with any Ollama or OpenAI-compatible server, saves progress per class and resumes after an interruption.
+
+% ======================================================================
+\section{Evaluation Setup}
+\textbf{Apps and ground truth.} Each app was built from source, and its own compiled classes were obfuscated with R8 using rename-only rules (no shrinking or optimisation); the resulting \code{mapping.txt} is the ground truth. Table~\ref{tab:apps} lists the apps: five Java, one mixed and four Kotlin open-source apps, plus two Kotlin apps by the author. My Rings, a companion app for a smart ring, was created six months after qwen3.6:27b was released; RootMasterApp predates it.
+
+\begin{table}[t]
+\caption{Apps. Names: developer-written names scored with qwen3.6:27b.}
+\label{tab:apps}
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llrr@{}}
+\toprule
+App & Language & Classes & Names \\
+\midrule
+Markor & Java & 328 & 2,157 \\
+Aegis Authenticator & Java & 497 & 2,293 \\
+Termux & Java & 64 & 316 \\
+Simple Keyboard & Java & 182 & 1,373 \\
+Taskbar & Java & 222 & 857 \\
+Catima & Java + Kotlin & 239 & 1,060 \\
+Fossify Notes & Kotlin & 130 & 825 \\
+TODO (architecture-samples) & Kotlin & 308 & 445 \\
+Notally & Kotlin & 341 & 1,092 \\
+Material Files & Kotlin & 1,886 & 6,650 \\
+\midrule
+My Rings (author, unseen) & Kotlin & 430 & 1,004 \\
+RootMasterApp (author) & Kotlin & 295 & 40 \\
+\midrule
+\textbf{Total} & & \textbf{4,922} & \textbf{18,112} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\textbf{Scored names.} Only names chosen by a developer are scored. The Kotlin compiler generates names of its own: members such as \code{invoke}, \code{invokeSuspend} and \code{label} in lambda and coroutine classes, and the \code{INSTANCE} and \code{Companion} fields of Kotlin objects. They make up 6\% of all names in the ten apps and are far easier to recover (72\% exact with qwen3.6:27b, against 30\% for developer-written names), so we exclude them. The rule depends on context: a developer's own \code{create()} method or a Java singleton's \code{INSTANCE} field is still scored.
+
+\textbf{Metrics.} \emph{Exact match} is the share of names where the proposal equals the original. \emph{Semantic similarity} is the mean cosine similarity of nomic-embed-text~\cite{nomic} embeddings of the proposed and true names; it gives partial credit to near-synonyms. \emph{Recompilation} is, among decompiled files that compile before renaming, the share that still compile after renaming, without and with the safety net.
+
+\textbf{Models and experiments.} We compare three Qwen models: qwen2.5-coder:32b~\cite{qwen25coder}, a dense code model; qwen3-coder:30b, a mixture-of-experts code model with about 3B parameters active per token~\cite{qwen3}; and qwen3.6:27b, a dense general-purpose model~\cite{qwen36}. We run (i) every class of the ten public apps with B2 and each model (54,240 predictions); (ii) a context ablation, B1 to B3, on the 25 classes with the most identifiers in each of five apps, with qwen2.5-coder:32b, run before the newer models were available; and (iii) every class of the two author apps with qwen3.6:27b.
+
+\textbf{Statistics.} Repeated runs at temperature 0 gave identical output, so the relevant uncertainty is which names are in the data. Comparisons are paired on the same names, with 95\% bootstrap intervals~\cite{bootstrap} (2,000 resamples). Because names in one class are related, we resample whole classes within each app; intervals that resample single names are narrower and reported in the repository.
+
+\textbf{Compute.} Runs used NVIDIA L40S, A100 and H100 GPUs of the university's HPC cluster, one app per GPU job or, for large apps, sharded over up to ten GPUs. With qwen2.5-coder:32b a class took about 10\,s on an L40S, and the 4,197 public-app classes finished in a few hours on six GPUs; the dense qwen3.6:27b is slower per class (Material Files took about 35 minutes on ten GPUs).
+
+% ======================================================================
+\section{Results}
+
+\subsection{RQ1: Naming quality}
+Table~\ref{tab:rq1} gives the results with qwen3.6:27b. Averaged over the apps, 27.8\% of developer-written names are recovered exactly and the similarity is 0.732. Apps differ widely, from 9.1\% on Simple Keyboard to 55.3\% on Fossify Notes, and every Kotlin app scores above every Java app (Section~\ref{sec:kotlin}). Methods are recovered most often (32.1\%), then fields (29.5\%) and classes (24.7\%). Many misses still describe the code, such as \code{showGroupSelection} for \code{showGroupSelectionDialog}; Fig.~\ref{fig:code} shows a complete example.
+
+\begin{table}[t]
+\caption{RQ1 and RQ3 with qwen3.6:27b on every class (setup B2).}
+\label{tab:rq1}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+App & Lang. & Sim. & Exact & Compiles & + safety net \\
+\midrule
+Simple Keyboard & Java & 0.609 & 9.1\% & 82.4\% & 84.9\% \\
+Markor & Java & 0.653 & 11.0\% & 91.3\% & 94.6\% \\
+Termux & Java & 0.701 & 16.8\% & 100\% & 100\% \\
+Taskbar & Java & 0.701 & 18.3\% & 87.6\% & 91.7\% \\
+Aegis & Java & 0.757 & 22.4\% & 84.4\% & 87.4\% \\
+Catima & Mixed & 0.756 & 33.9\% & 89.0\% & 90.4\% \\
+Notally & Kotlin & 0.770 & 29.3\% & 99.1\% & 100\% \\
+Material Files & Kotlin & 0.768 & 41.1\% & 89.5\% & 93.2\% \\
+TODO & Kotlin & 0.768 & 41.3\% & 86.7\% & 95.0\% \\
+Fossify Notes & Kotlin & 0.838 & 55.3\% & 86.5\% & 86.5\% \\
+\midrule
+\textbf{Mean} & & \textbf{0.732} & \textbf{27.8\%} & \textbf{89.6\%} & \textbf{92.4\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure*}[t]
+\centering\footnotesize
+\begin{minipage}[t]{0.44\textwidth}
+\textbf{Decompiled (R8 names)}
+\begin{verbatim}
+public class g {
+  public static String a(String str) {...}
+  public static String b(String str) {...}
+
+  public static String c(String str) {
+    StringBuilder sb = new StringBuilder();
+    for (char c : str.toCharArray()) {
+      if (Character.isUpperCase(c)) {
+        sb.append(Character.toLowerCase(c));
+      } else if (Character.isLowerCase(c)) {
+        sb.append(Character.toUpperCase(c));
+      } else {
+        sb.append(c);
+      }
+    }
+    return sb.toString();
+  }
+
+  public static String d(String str) {
+    return str.equals(str.toUpperCase())
+        ? str.toLowerCase() : str.toUpperCase();
+  }
+}
+\end{verbatim}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.53\textwidth}
+\textbf{After dex-deob (qwen3.6:27b)}
+\begin{verbatim}
+public class StringUtils {          // TextCasingUtils
+  public static String capitalizeSentences(String str) {...}
+  public static String capitalizeWords(String str) {...}
+
+  public static String swapCase(String str) {  // switchCase
+    StringBuilder sb = new StringBuilder();
+    for (char c : str.toCharArray()) {
+      if (Character.isUpperCase(c)) {
+        sb.append(Character.toLowerCase(c));
+      } else if (Character.isLowerCase(c)) {
+        sb.append(Character.toUpperCase(c));
+      } else {
+        sb.append(c);
+      }
+    }
+    return sb.toString();
+  }
+
+  public static String toggleCase(String str) {
+    return str.equals(str.toUpperCase())
+        ? str.toLowerCase() : str.toUpperCase();
+  }
+}
+\end{verbatim}
+\end{minipage}
+\caption{A Markor utility class before and after renaming. Comments give the developer's name where the proposal differs: three of five names are exact, and the two misses (\code{StringUtils}, \code{swapCase}) still describe the code.}
+\label{fig:code}
+\end{figure*}
+
+\textbf{Baseline.} A simple non-LLM baseline names each field after its declared type when that type is a readable class (e.g.\ a \code{TextView} field becomes \code{textView}); R8 renames fields but not library types. It applies to 38\% of fields and recovers 3.1\% of all 7,266 scored fields exactly, against 29.6\% for qwen3.6:27b. On the fields where it applies, it reaches 8.1\% against 39.6\%.
+
+\subsection{Model choice}
+The first model, qwen2.5-coder:32b, was chosen in a pilot against two smaller Llama models. The whole-app evaluation was later repeated with two newer models on the same apps, prompts and scorer (Table~\ref{tab:models}, Fig.~\ref{fig:models}).
+
+\begin{table}[t]
+\caption{Model comparison, means over the ten public apps. Gain: paired difference in exact match on the 17,049 names all models named, with 95\% interval (classes resampled).}
+\label{tab:models}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Model & Sim. & Exact & Compiles & Gain (pp) \\
+\midrule
+qwen2.5-coder:32b & 0.701 & 20.9\% & 89.4\% & baseline \\
+qwen3-coder:30b & 0.708 & 21.3\% & 89.2\% & +0.2 [$-$0.8, +1.3] \\
+qwen3.6:27b & 0.732 & 27.8\% & 89.6\% & \textbf{+7.6 [+6.5, +8.6]} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/fig2_models.png}
+\caption{Exact match per app for the first and final model on the same names (J: Java, M: mixed, K: Kotlin).}
+\label{fig:models}
+\end{figure}
+
+qwen3.6:27b is better on nine of ten apps, with every interval excluding zero; Termux, the smallest app, is a tie ($+0.3$ [$-5.4$, $+5.9$]). The gain does not come from copying names out of strings: on names that never appear in a string literal, exact match rises from 19.1\% to 26.2\%. Nor does it come from one widely copied app: without TODO the gain is unchanged ($+7.6$\pp). Recompilation is unchanged. The newer code model, qwen3-coder:30b, made no significant difference. Table~\ref{tab:examples} shows typical differences: the older model's names are usually correct in meaning, while the newer one more often uses the developer's exact words and Android's standard names.
+
+\begin{table}[t]
+\caption{The same identifiers named by both models.}
+\label{tab:examples}
+\centering\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+App & qwen2.5-coder & qwen3.6 & Developer \\
+\midrule
+Aegis & \code{isEntryModified} & \code{hasUnsavedChanges} & \code{hasUnsavedChanges} \\
+Markor & \code{showLineSelectionDialog} & \code{showGoToLineDialog} & \code{showGoToLineDialog} \\
+Notally & \code{handleActivityResult} & \code{onActivityResult} & \code{onActivityResult} \\
+Catima & \code{ScanCardActivity} & \code{ScanActivity} & \code{ScanActivity} \\
+Aegis & \code{TOTPGenerator} & \code{OtpGenerator} & \code{TOTP} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Confidence}
+For qwen2.5-coder:32b, stated confidence carries little information: it gives 1.0 to most names and is right on 28\% of them (Fig.~\ref{fig:conf}). For qwen3.6:27b, accuracy rises with confidence to 85\% at 1.0, and the expected calibration error falls from 0.74 to 0.60. Keeping only names rated at least 0.95 keeps 49\% of qwen3.6:27b's names, of which 47.7\% are exact, against 13.3\% for the rest.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/fig3_confidence.png}
+\caption{Exact match by stated confidence.}
+\label{fig:conf}
+\end{figure}
+
+\subsection{RQ2: Context}
+Table~\ref{tab:ablation} compares the prompt setups on the same names. No context step improves exact match reliably. AST slicing (B2) produced one large gain, +10.8\pp\ on Fossify Notes, which is significant when single names are resampled. That gain, however, comes almost entirely from one generated class, the settings screen's ViewBinding, where the call sites showed the model that its fields share a \code{settings} prefix (a net 44 of its 46 names went from wrong to right). With classes resampled, the interval includes zero. SDK anchors (B3) lowered exact match on Markor and cancelled the slicing gain on Fossify. The full pipeline (B3) is within 1.5\pp\ of the class alone (B1) on every app. With a 32k-token window, the class body already contains most of the information that callers and anchors add.
+
+\begin{table}[t]
+\caption{Context ablation: change in exact match (pp) on the 25 largest classes per app, qwen2.5-coder:32b, 95\% intervals with classes resampled. Bold: interval excludes zero.}
+\label{tab:ablation}
+\centering\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrlll@{}}
+\toprule
+App & Names & B2$-$B1 (slicing) & B3$-$B2 (anchors) & B3$-$B1 (both) \\
+\midrule
+Markor & 826 & $-$0.2 [$-$1.2, +0.7] & \textbf{$-$1.2 [$-$2.7, $-$0.2]} & \textbf{$-$1.5 [$-$3.1, $-$0.3]} \\
+Aegis & 673 & $-$0.6 [$-$3.8, +1.6] & +1.2 [$-$0.6, +4.1] & +0.6 [$-$0.5, +2.0] \\
+Catima & 545 & $-$0.2 [$-$0.9, +0.4] & +0.2 [$-$0.7, +1.1] & +0.0 [$-$1.0, +0.9] \\
+Fossify & 399 & +10.8 [$-$2.4, +30.6] & $-$11.0 [$-$31.0, +1.4] & $-$0.3 [$-$3.1, +2.9] \\
+TODO & 200 & +1.5 [+0.0, +3.8] & +0.0 [+0.0, +0.0] & +1.5 [+0.0, +3.8] \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{RQ3: Recompilation}
+Fig.~\ref{fig:compile} shows the share of files that compiled before renaming and still compile after every class is renamed. Every app stays above 84\%, and the mean over the public apps is 89.6\%, or 92.4\% with the safety net. The remaining failures are mostly references the re-assembler cannot resolve, such as a single-letter name used for both a package and a class. The safety net cannot reach 100\% because it restores names one class at a time, and a failure caused by a rename in another class survives it. Renaming every class creates many cross-class references; handling overrides, inherited members, scoping and reserved words in the re-assembler raised the share of compiling files from 43--70\% in our first whole-app run to the values shown.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/fig4_compile.png}
+\caption{Files still compiling after renaming every class (qwen3.6:27b).}
+\label{fig:compile}
+\end{figure}
+
+\subsection{Why Kotlin apps score higher}\label{sec:kotlin}
+The largest effect is the language: the Java apps average 15.3\% exact and the Kotlin apps 41.8\%. Because R8 never rewrites strings, and Kotlin data classes generate \code{toString()} methods that spell out field names, we first checked leakage. Kotlin apps do expose more names in strings (13--45\% of names in the ablation sample, against 2--3\% for the Java apps), and such names are recovered far more often. Removing every name that appears in a string, however, leaves the gap almost unchanged: 14\% for Java against 37\% for Kotlin (Fig.~\ref{fig:lang}). Naming conventions explain part of the rest: Aegis and Markor prefix fields with an underscore (\code{\_context}), and ignoring underscores and case raises Aegis from 20.5\% to 33.3\% in the ablation sample. The remainder is most plausibly style, since idiomatic Kotlin favours highly conventional names. Catima, the only app with hand-written code in both languages, shows a small gap (17.6\% for Java classes, 20.5\% for Kotlin classes), so with ten apps the language cannot be separated from the apps.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/fig5_language.png}
+\caption{Exact match by language group, over all names and over names never in a string, with the unseen app My Rings.}
+\label{fig:lang}
+\end{figure}
+
+\subsection{Memorization}
+The public apps may be in the model's training data. My Rings was created after qwen3.6:27b was released, so the model cannot have seen it (Table~\ref{tab:unseen}). It recovers 50.7\% of names exactly. My Rings exposes more of its names in strings than any public app (38\%), so the fairer comparison uses names that never appear in a string: 33.3\%, close to the 37\% of the public Kotlin apps. We therefore found no evidence that memorization inflates the public-app results. Confidence remains informative: names rated at least 0.95 are 68.2\% exact, against 32.3\% for the rest. RootMasterApp has only 40 developer-written names, too few for conclusions.
+
+\begin{table}[t]
+\caption{Author apps, qwen3.6:27b, every class (setup B2).}
+\label{tab:unseen}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+App & Names & Sim. & Exact & Never in string & Compiles (net) \\
+\midrule
+My Rings & 1,004 & 0.767 & 50.7\% & 33.3\% (621) & 84.2\% (86.3\%) \\
+RootMasterApp & 40 & 0.748 & 35.0\% & 33.3\% (21) & 3 of 4 files \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ======================================================================
+\section{Discussion}
+\textbf{The model mattered more than the context.} Changing the model gained 7.6\pp\ across all apps, while no context setup helped reliably. We did not test why the general-purpose model did better, but two explanations fit. Choosing a name resembles writing: it depends on vocabulary and on Android's conventions, which are learned from documentation and discussion as much as from code, and qwen3.6:27b's wins are mostly the developer's exact wording and standard Android names. In addition, qwen3-coder:30b activates only about 3B parameters per token, which may explain why it did not improve. With one model of each kind, this does not show that general models beat code models in general.
+
+\textbf{Confidence makes the output usable.} An analyst does not need every name to be right if they know which to trust: half of qwen3.6:27b's names carry confidence of at least 0.95, and about half of those are exact.
+
+\textbf{Comparison with recent work.} Queyrut et al.~\cite{queyrut} study Java methods with different obfuscators and models, so the numbers are not directly comparable. Their best configuration recovers 16.42\% of names exactly; our Java apps reach 15.3\% and the mean over all ten apps is 27.8\%. Both studies independently find that more context does not reliably help, and both use code created after the model to address memorization. Our evaluation adds whole apps and a check that renamed code still compiles.
+
+\textbf{Ethics.} Name recovery helps security and malware analysts, but it also weakens the protection that obfuscation gives developers. Obfuscation was never a security boundary, and the same information is available to anyone who reads the decompiled code; dex-deob makes that reading faster. All public apps used here are open source, and the unseen apps are the author's own.
+
+% ======================================================================
+\section{Threats to Validity}
+\textbf{Obfuscation setting.} We obfuscated with rename-only rules so that every name is hidden and the mapping is complete. Release builds usually keep more names visible, which is easier, but they also merge and inline code, which is harder; real-world accuracy could be higher or lower.
+\textbf{Memorization.} One unseen app shows no sign of memorization, but it is one app.
+\textbf{Context ablation.} It used 25 classes from each of five apps and the first model, and was not repeated with qwen3.6:27b or on whole apps. The small number of classes is also why its intervals are wide.
+\textbf{Number of apps.} Each app contributes hundreds to thousands of names, but language comparisons rest on five Java and four Kotlin apps.
+\textbf{Metrics.} Exact match ignores near-synonyms, and embedding similarity only approximates how useful a name is to a reader.
+
+% ======================================================================
+\section{Conclusion}
+An LLM that only proposes names, combined with deterministic code that applies and checks them, recovers 27.8\% of developer-written names exactly in whole obfuscated Android apps, and 50.7\% on an app it cannot have seen, while 92.4\% of compiling files still compile. The choice of model mattered far more than additional context, and the model's confidence identifies the names worth trusting. Future work includes evaluation on release builds in which R8 also optimises the code, more apps created after the model's release, repeating the context ablation with the final model, and a safety net that restores single renames instead of whole classes.
+
+\section*{Availability}
+The tool, scripts, tables and raw data are available at \url{https://github.com/Aashish-32/dex-deob} (release \code{v1.0-paper}).
+
+\begin{thebibliography}{99}\footnotesize
+\bibitem{sk2} H.~Tan, W.~Li, X.~Tian, S.~Wang, J.~Liu, J.~Li, and Y.~Zhang, ``SK$^2$Decompile: LLM-based two-phase binary decompilation from skeleton to skin,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2026, arXiv:2509.22114.
+\bibitem{deguard} B.~Bichsel, V.~Raychev, P.~Tsankov, and M.~Vechev, ``Statistical deobfuscation of Android applications,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2016.
+\bibitem{queyrut} S.~Queyrut, V.~Schiavoni, G.~A.~Di~Luna, D.~C.~D'Elia, L.~Querzoni, and P.~Felber, ``More context, mixed results: Evaluating LLMs for identifier recovery and code deobfuscation,'' arXiv:2611.19043, Nov. 2026.
+\bibitem{jsnice} V.~Raychev, M.~Vechev, and A.~Krause, ``Predicting program properties from `big code','' in \emph{Proc. ACM Symp. Principles of Programming Languages (POPL)}, 2015.
+\bibitem{dire} J.~Lacomis, P.~Yin, E.~J.~Schwartz, M.~Allamanis, C.~Le~Goues, G.~Neubig, and B.~Vasilescu, ``DIRE: A neural approach to decompiled identifier naming,'' in \emph{Proc. IEEE/ACM Int. Conf. Automated Software Engineering (ASE)}, 2019.
+\bibitem{dirty} Q.~Chen, J.~Lacomis, E.~J.~Schwartz, C.~Le~Goues, G.~Neubig, and B.~Vasilescu, ``Augmenting decompiler output with learned variable names and types,'' in \emph{Proc. USENIX Security Symp.}, 2022.
+\bibitem{resym} D.~Xie, Z.~Zhang, N.~Jiang, X.~Xu, L.~Tan, and X.~Zhang, ``ReSym: Harnessing LLMs to recover variable and data structure symbols from stripped binaries,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2024.
+\bibitem{gennm} X.~Xu, Z.~Zhang, Z.~Su, Z.~Huang, S.~Feng, Y.~Ye, N.~Jiang, D.~Xie, S.~Cheng, L.~Tan, and X.~Zhang, ``Unleashing the power of generative model in recovering variable names from stripped binary,'' in \emph{Proc. Network and Distributed System Security Symp. (NDSS)}, 2025.
+\bibitem{jadx} JADX: Dex to Java decompiler. \url{https://github.com/skylot/jadx}
+\bibitem{r8} Android Developers, ``Shrink, obfuscate, and optimize your app.'' \url{https://developer.android.com/build/shrink-code}
+\bibitem{proguard} Guardsquare, ``ProGuard.'' \url{https://www.guardsquare.com/proguard}
+\bibitem{treesitter} tree-sitter. \url{https://tree-sitter.github.io/tree-sitter/}
+\bibitem{ollama} Ollama. \url{https://ollama.com}
+\bibitem{nomic} Z.~Nussbaum, J.~X.~Morris, B.~Duderstadt, and A.~Mulyar, ``Nomic Embed: Training a reproducible long context text embedder,'' arXiv:2402.01613, 2024.
+\bibitem{qwen25coder} B.~Hui \emph{et al.}, ``Qwen2.5-Coder technical report,'' arXiv:2409.12186, 2024.
+\bibitem{qwen3} A.~Yang \emph{et al.}, ``Qwen3 technical report,'' arXiv:2505.09388, 2025.
+\bibitem{qwen36} Qwen Team, ``Qwen3.6-27B,'' model card, Apr. 2026. \url{https://huggingface.co/Qwen/Qwen3.6-27B}
+\bibitem{bootstrap} B.~Efron and R.~J.~Tibshirani, \emph{An Introduction to the Bootstrap}. Chapman \& Hall, 1993.
+\end{thebibliography}
+
+\end{document}

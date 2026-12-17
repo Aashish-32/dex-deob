@@ -48,6 +48,7 @@ enough to filter on. On my own app, written after that model's release, it gets 
 names exactly right, so the results aren't explained by memorization.
 AST slicing helps clearly on one app (+11 pts exact match) but not consistently, and
 SDK anchors show no consistent benefit. Full results: [docs/RESULTS.md](docs/RESULTS.md).
+Paper-style write-up: [paper/dex-deob-paper.pdf](paper/dex-deob-paper.pdf).
 How we got there: [docs/JOURNEY.md](docs/JOURNEY.md). Raw data: [results/](results/). Implementation state:
 [docs/STATUS.md](docs/STATUS.md).
 

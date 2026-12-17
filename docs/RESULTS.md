@@ -43,12 +43,12 @@ How we got here, including the bugs that produced wrong numbers along the way, i
   means). It isn't mainly string-literal leakage. On names that appear in no string,
   Kotlin apps still reach 18–38% vs 5–16% for Java. In Catima, the one app with
   hand-written code in both languages, `.kt` classes score 24.8% vs 16.7% for `.java`.
-- **The ablation is mixed.** AST slicing (B2) gives a clear gain on one app (Fossify
-  Notes, **+11 pts** exact match, 95% CI excludes 0) and a borderline one on another
-  (TODO, +1.5 pts, CI touching 0). On the
-  three Java/mixed apps its effect is within ±1 pt. SDK anchors (B3) show **no
-  consistent benefit**, and on Fossify they cancel the slicing gain. So the context
-  pipeline *can* help, but not reliably across apps.
+- **The context pipeline gives no reliable gain.** AST slicing (B2) gives one large gain
+  (Fossify Notes, **+11 pts** exact match), but it comes from a single generated class
+  (the settings screen's ViewBinding), and with classes resampled its interval includes
+  zero (§11). TODO gains +1.5 pts with the CI touching 0. On the three Java/mixed apps
+  the effect is within ±1 pt. SDK anchors (B3) show **no consistent benefit**, and on
+  Fossify they cancel the slicing gain.
 - **A newer model helps a lot.** On the same 17,049 names, `qwen3.6:27b` gets
   **+7.6 points** more exactly right than `qwen2.5-coder:32b` (95% CI +7.0 to +8.1;
   significant on 9 of 10 apps), with no loss in recompilation: **27.8%** exact on average
@@ -220,8 +220,9 @@ both setups named, with a 95% bootstrap CI (exact match):
 Bold = interval excludes zero.
 
 **Reading.**
-- **AST slicing (B2)** is the one step with a large, significant gain: +11 pts on
-  Fossify Notes, where many methods are only interpretable from how they're called.
+- **AST slicing (B2)** is the one step with a large gain: +11 pts on Fossify Notes.
+  §11 shows it comes from one generated class and is not significant once whole classes
+  are resampled.
   TODO gains +1.5 pts, but its interval reaches zero. (Under the earlier scoring rule,
   which also counted 8 Kotlin-generated names per run, TODO's +1.9 [+0.5, +3.8] was
   significant.) On
@@ -457,6 +458,46 @@ training (§7). The direct test is an app it can't have seen.
 
 Raw data: `results/new_apps_raw.tar.xz` (datasets, renames, per-name scores,
 recompilation results).
+
+## 11. Robustness checks on the saved results
+
+These use only the saved runs; no model was run again.
+
+**Class-level confidence intervals.** The intervals above resample single names, but
+names in one class are related, so those intervals are too narrow.
+`tools/cluster_ci.py` resamples whole classes (top-level class, inner classes included)
+within each app instead. Full tables: [cluster_ci.md](cluster_ci.md).
+
+| Comparison | Δ exact | 95% CI, names resampled | 95% CI, classes resampled |
+|---|---|---|---|
+| qwen3.6:27b − qwen2.5-coder:32b (17,049 names, 2,849 classes) | +7.6 | [+7.0, +8.1] | [+6.5, +8.6] |
+| qwen3-coder:30b − qwen2.5-coder:32b | +0.2 | [−0.3, +0.7] | [−0.8, +1.3] |
+| Fossify Notes, B2 − B1 (399 names, 25 classes) | +10.8 | [+7.5, +14.5] | [−2.4, +30.6] |
+| Fossify Notes, B3 − B2 | −11.0 | [−14.8, −7.8] | [−31.0, +1.4] |
+| Markor, B3 − B2 | −1.2 | [−2.2, −0.4] | [−2.7, −0.2] |
+
+- The model gain holds: with classes resampled it still excludes zero on 9 of 10 apps
+  (Termux is the exception, as before).
+- **The Fossify slicing gain is one class.** B2 gets a net 43 more names right than B1:
+  +44 in `ActivitySettingsBinding` (a generated ViewBinding with 46 names), whose call
+  sites show that its fields share a `settings` prefix (`savingLabel` →
+  `settingsSavingLabel`), and −1 across the other 24 classes. With classes resampled the interval includes zero, so
+  the ablation shows **no reliable benefit** from either context step. Markor's small
+  loss from SDK anchors is the only step that stays significant.
+
+**A non-LLM baseline.** `tools/type_name_baseline.py` names each field after its
+declared type when that type is a readable class (`TextView` → `textView`), since R8
+renames fields but not library types. On the 7,266 fields scored with `qwen3.6:27b`
+it applies to 38% and gets **3.1%** exactly right, against **29.6%** for the model (on
+the fields where it applies: 8.1% vs 39.6%). Full table: [baseline.md](baseline.md).
+
+```bash
+python tools/cluster_ci.py --full <full_eval> --models qwen2_5-coder_32b qwen3_6_27b qwen3-coder_30b \
+    --ablation <extracted results/final_eval_raw.tar.xz>/final_eval_raw --out docs/cluster_ci.md
+python tools/type_name_baseline.py --full <full_eval> --model qwen3_6_27b --out docs/baseline.md
+```
+
+A paper-style write-up of all results is in [paper/](../paper/).
 
 ---
 
